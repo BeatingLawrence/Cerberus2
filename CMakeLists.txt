@@ -48,6 +48,11 @@ endif()
                                           ||
 #]]#                                      V
 project(Cerberus LANGUAGES CXX VERSION 2.0.10)
+
+if(CMAKE_PROJECT_VERSION_TWEAK STREQUAL "")
+    set(CMAKE_PROJECT_VERSION_TWEAK 0)
+endif()
+
 message(STATUS ${CMAKE_PROJECT_VERSION})
 
 set(CMAKE_INCLUDE_CURRENT_DIR ON)
