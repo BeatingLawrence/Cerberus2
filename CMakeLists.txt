@@ -61,6 +61,7 @@ set(CMAKE_CXX_STANDARD_REQUIRED ON)
 option(POSTGRESQL "postgresql backend support" OFF)
 option(GOOGLETEST "googletest support" OFF)
 option(CERBERUS_SYNC_REMOTE_SYSROOT "Synchronize the configured remote sysroot via SSH during configure when using the remote toolchain" OFF)
+option(CERBERUS_BOOST_REGEX_STATIC "Build Boost.Regex from CERBERUS_BOOST_ROOT and link it statically into libCerberus" ON)
 
 set(CERBERUS_REMOTE_SSH_TARGET "" CACHE STRING "SSH target used to refresh the remote sysroot, for example pi@target-host")
 set(CERBERUS_SYSROOT_DIR "${CMAKE_CURRENT_SOURCE_DIR}/sysroot" CACHE PATH "Local ARM64 sysroot directory used for cross-compilation")

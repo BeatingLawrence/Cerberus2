@@ -14,43 +14,71 @@ function(cerberus_link_postgresql target)
 endfunction()
 
 function(cerberus_link_boost_regex target)
-  if(CERBERUS_BOOST_ROOT)
-    get_filename_component(CERBERUS_BOOST_ROOT_ABS "${CERBERUS_BOOST_ROOT}" ABSOLUTE)
-    set(CERBERUS_BOOST_REGEX_HEADER "${CERBERUS_BOOST_ROOT_ABS}/boost/regex.hpp")
-    set(CERBERUS_BOOST_REGEX_CMAKE "${CERBERUS_BOOST_ROOT_ABS}/libs/regex/CMakeLists.txt")
-
-    if(NOT EXISTS "${CERBERUS_BOOST_REGEX_HEADER}")
+  if(CERBERUS_BOOST_REGEX_STATIC)
+    if(NOT CERBERUS_BOOST_ROOT)
       message(FATAL_ERROR
-        "CERBERUS_BOOST_ROOT is set to '${CERBERUS_BOOST_ROOT_ABS}', but boost/regex.hpp was not found"
+        "CERBERUS_BOOST_REGEX_STATIC is ON, but CERBERUS_BOOST_ROOT is empty. "
+        "Set CERBERUS_BOOST_ROOT to a Boost.Regex source root containing include/boost/regex.hpp "
+        "and src/*.cpp, or set CERBERUS_BOOST_REGEX_STATIC=OFF "
+        "to link the external libboost_regex.so runtime dependency."
       )
     endif()
 
-    if(EXISTS "${CERBERUS_BOOST_REGEX_CMAKE}")
-      message(STATUS "Using explicit Boost root: ${CERBERUS_BOOST_ROOT_ABS}")
+    get_filename_component(CERBERUS_BOOST_ROOT_ABS "${CERBERUS_BOOST_ROOT}" ABSOLUTE)
+    set(CERBERUS_BOOST_REGEX_INCLUDE_DIR "${CERBERUS_BOOST_ROOT_ABS}/include")
+    set(CERBERUS_BOOST_REGEX_SRC_DIR "${CERBERUS_BOOST_ROOT_ABS}/src")
 
-      set(BOOST_SUPERPROJECT_VERSION "1.82.0")
-      set(BOOST_REGEX_STANDALONE ON CACHE BOOL "Build Boost.Regex without Boost CMake dependency targets" FORCE)
-      add_subdirectory(
-        "${CERBERUS_BOOST_ROOT_ABS}/libs/regex"
-        "${CMAKE_CURRENT_BINARY_DIR}/boost-regex"
+    if(NOT EXISTS "${CERBERUS_BOOST_REGEX_INCLUDE_DIR}/boost/regex.hpp")
+      message(FATAL_ERROR
+        "CERBERUS_BOOST_ROOT is set to '${CERBERUS_BOOST_ROOT_ABS}', but include/boost/regex.hpp was not found"
       )
-
-      target_include_directories(${target} PUBLIC "${CERBERUS_BOOST_ROOT_ABS}")
-      target_link_libraries(${target} PUBLIC Boost::regex)
-      return()
     endif()
 
-    message(STATUS "Using explicit Boost include root: ${CERBERUS_BOOST_ROOT_ABS}")
-    target_include_directories(${target} PUBLIC "${CERBERUS_BOOST_ROOT_ABS}")
+    if(NOT EXISTS "${CERBERUS_BOOST_REGEX_SRC_DIR}")
+      message(FATAL_ERROR
+        "CERBERUS_BOOST_REGEX_STATIC requires Boost.Regex sources, but '${CERBERUS_BOOST_REGEX_SRC_DIR}' was not found"
+      )
+    endif()
+
+    file(GLOB CERBERUS_BOOST_REGEX_SOURCES CONFIGURE_DEPENDS
+      "${CERBERUS_BOOST_REGEX_SRC_DIR}/*.cpp"
+    )
+    if(NOT CERBERUS_BOOST_REGEX_SOURCES)
+      message(FATAL_ERROR
+        "CERBERUS_BOOST_REGEX_STATIC requires Boost.Regex .cpp sources, but none were found in '${CERBERUS_BOOST_REGEX_SRC_DIR}'"
+      )
+    endif()
+
+    message(STATUS "Using static Boost.Regex from module root: ${CERBERUS_BOOST_ROOT_ABS}")
+    message(STATUS "Using Boost.Regex include root: ${CERBERUS_BOOST_REGEX_INCLUDE_DIR}")
+
+    unset(Boost_DIR CACHE)
+    unset(Boost_INCLUDE_DIR CACHE)
+    unset(Boost_REGEX_LIBRARY_DEBUG CACHE)
+    unset(Boost_REGEX_LIBRARY_RELEASE CACHE)
+    unset(boost_regex_DIR CACHE)
+
+    add_library(cerberus_boost_regex_static STATIC ${CERBERUS_BOOST_REGEX_SOURCES})
+    target_include_directories(cerberus_boost_regex_static PUBLIC "${CERBERUS_BOOST_REGEX_INCLUDE_DIR}")
+    target_compile_definitions(cerberus_boost_regex_static PUBLIC BOOST_REGEX_STANDALONE)
+    if(NOT WINDOWS_SYSTEM)
+      message(STATUS "Building static Boost.Regex with position independent code")
+      set_target_properties(cerberus_boost_regex_static PROPERTIES POSITION_INDEPENDENT_CODE ON)
+    endif()
+
+    target_include_directories(${target} PUBLIC "${CERBERUS_BOOST_REGEX_INCLUDE_DIR}")
+    target_link_libraries(${target} PUBLIC cerberus_boost_regex_static)
     return()
   endif()
+
+  message(STATUS "Using external dynamic Boost.Regex runtime dependency")
 
   if(POLICY CMP0167)
     cmake_policy(PUSH)
     cmake_policy(SET CMP0167 OLD)
   endif()
 
-  set(Boost_USE_STATIC_LIBS ON)
+  set(Boost_USE_STATIC_LIBS OFF)
   find_package(Boost QUIET COMPONENTS regex)
 
   if(POLICY CMP0167)
@@ -59,8 +87,8 @@ function(cerberus_link_boost_regex target)
 
   if(NOT Boost_FOUND)
     message(FATAL_ERROR
-      "Boost.Regex was not found. Set CERBERUS_BOOST_ROOT to a Boost source/install root "
-      "or install Boost.Regex for this toolchain."
+      "Dynamic Boost.Regex was not found. Install Boost.Regex for this toolchain, "
+      "or set CERBERUS_BOOST_REGEX_STATIC=ON and CERBERUS_BOOST_ROOT to Boost sources."
     )
   endif()
 

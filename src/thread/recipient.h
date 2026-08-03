@@ -37,6 +37,7 @@ namespace crb
 
             SIZE dropped{0};   // only used by DROP_OLDEST
             SIZE rejected{0};  // send()/send_deep() refused due to limits
+            SIZE newMsgCount{0};
 
             OverflowPolicy policy{REJECT_NEW};
         };
@@ -47,6 +48,8 @@ namespace crb
         {
             Recipient* recipient{nullptr};
             HASH32 channel_in{0};
+            uint32_t decimation{1};
+            uint32_t decimationCounter{0};
         };
 
         struct RecipientChannel
@@ -60,6 +63,7 @@ namespace crb
         // Total peaks across all queues
         LSIZE m_peakBytesTotal;
         SIZE m_peakCountTotal;
+        SIZE m_newMsgCountTotal;
 
         mutable Mutex* m_mutex;
         bool m_extmutex;
@@ -123,9 +127,14 @@ namespace crb
 
         CERBERUS_EXPORT OpRes broadcast(msg_ptr& message, HASH32 channel_out = 0);
         CERBERUS_EXPORT OpRes broadcast_deep(msg_ptr& message, HASH32 channel_out = 0);
+        CERBERUS_EXPORT OpRes broadcast_priority(msg_ptr& message, HASH32 channel_out = 0);
+        CERBERUS_EXPORT OpRes broadcast_priority_deep(msg_ptr& message, HASH32 channel_out = 0);
 
        public:
         CERBERUS_EXPORT void setRecipient(Recipient* recipient, HASH32 channel_out = 0, HASH32 channel_in = 0);
+        CERBERUS_EXPORT void setRecipientDecimator(Recipient* recipient,
+                                                   uint32_t decimation,
+                                                   HASH32 channel_out = 0);
         CERBERUS_EXPORT void removeRecipient(Recipient* recipient, HASH32 channel_out = 0);
         // Consume only on success (OR_OK). On OR_Failure the message stays intact.
         CERBERUS_EXPORT OpRes send(msg_ptr& message, HASH32 channel_in = 0);
@@ -147,6 +156,9 @@ namespace crb
 
         CERBERUS_EXPORT LSIZE getQueueBytesCount(HASH32 channel_in) const;
         CERBERUS_EXPORT SIZE getQueueCount(HASH32 channel_in) const;
+
+        CERBERUS_EXPORT SIZE getNewMsgCount();
+        CERBERUS_EXPORT SIZE getNewMsgCount(HASH32 channel_in);
 
         CERBERUS_EXPORT LSIZE getPeakBytes() const;
         CERBERUS_EXPORT SIZE getPeakCount() const;

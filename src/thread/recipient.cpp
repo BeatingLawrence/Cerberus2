@@ -124,6 +124,7 @@ bool Recipient::_consumeReserve_nomutex(QueueState& q, crb::LSIZE msgBytes)
 Recipient::Recipient(Mutex* mutex)
     : m_peakBytesTotal(0),
       m_peakCountTotal(0),
+      m_newMsgCountTotal(0),
       m_mutex(mutex),
       m_extmutex(false)
 {
@@ -155,7 +156,25 @@ void Recipient::setRecipient(Recipient* recipient, HASH32 channel_out, HASH32 ch
         return;
     }
 
-    c->recipients.push_back({recipient, channel_in});
+    c->recipients.push_back({recipient, channel_in, 1u, 0u});
+}
+//=============================================================================
+void Recipient::setRecipientDecimator(Recipient* recipient, uint32_t decimation, HASH32 channel_out)
+{
+    if (!recipient) return;
+    if (decimation == 0u) decimation = 1u;
+
+    MutexLocker loc(m_mutex);
+    RecipientChannel* c = _channel_nomutex(channel_out);
+    if (!c) return;
+
+    for (auto& entry : c->recipients)
+    {
+        if (entry.recipient != recipient) continue;
+        entry.decimation = decimation;
+        entry.decimationCounter = 0u;
+        return;
+    }
 }
 //=============================================================================
 void Recipient::removeRecipient(Recipient* recipient, HASH32 channel_out)
@@ -294,9 +313,11 @@ void Recipient::resetStats()
         q.peakCount = 0;
         q.dropped   = 0;
         q.rejected  = 0;
+        q.newMsgCount = 0;
     }
     m_peakBytesTotal = 0;
     m_peakCountTotal = 0;
+    m_newMsgCountTotal = 0;
 }
 //=============================================================================
 void Recipient::resetStats(HASH32 channel_in)
@@ -308,6 +329,7 @@ void Recipient::resetStats(HASH32 channel_in)
     q->peakCount = 0;
     q->dropped   = 0;
     q->rejected  = 0;
+    q->newMsgCount = 0;
 }
 //=============================================================================
 OpRes Recipient::requeueFront(msg_ptr& message) { return requeueFront(message, 0); }
@@ -328,6 +350,8 @@ OpRes Recipient::requeueFront(msg_ptr& message, HASH32 channel_in)
         first = q->queue.empty();
         q->queueBytes += msgBytes;
         q->queue.push_front(std::move(message));
+        ++q->newMsgCount;
+        ++m_newMsgCountTotal;
 
         _updatePeaks_nomutex(*q);
         _updateTotalPeaks_nomutex();
@@ -352,6 +376,8 @@ OpRes Recipient::requeueBack(msg_ptr& message, HASH32 channel_in)
         first = q->queue.empty();
         q->queueBytes += msgBytes;
         q->queue.push_back(std::move(message));
+        ++q->newMsgCount;
+        ++m_newMsgCountTotal;
 
         _updatePeaks_nomutex(*q);
         _updateTotalPeaks_nomutex();
@@ -387,12 +413,25 @@ OpRes Recipient::broadcast(msg_ptr& message, HASH32 channel_out)
     RecipientChannel* c = _channel_nomutex(channel_out);
     if (!c || c->recipients.empty()) return OR_NotFound;
 
-    RecipientTarget* last = nullptr;
-    for (auto it = c->recipients.rbegin(); it != c->recipients.rend(); ++it)
+    std::vector<RecipientTarget*> selected;
+    selected.reserve(c->recipients.size());
+    for (auto& target : c->recipients)
     {
-        if (it->recipient)
+        if (!target.recipient) continue;
+
+        const uint32_t decimation = target.decimation == 0u ? 1u : target.decimation;
+        const bool notify = target.decimationCounter == 0u;
+        target.decimationCounter = (target.decimationCounter + 1u) % decimation;
+        if (notify) selected.push_back(&target);
+    }
+    if (selected.empty()) return OR_OK;
+
+    RecipientTarget* last = nullptr;
+    for (auto it = selected.rbegin(); it != selected.rend(); ++it)
+    {
+        if ((*it)->recipient)
         {
-            last = &(*it);
+            last = *it;
             break;
         }
     }
@@ -400,12 +439,12 @@ OpRes Recipient::broadcast(msg_ptr& message, HASH32 channel_out)
     if (!last) return OR_NotFound;
 
     std::vector<RecipientTarget*> reserved;
-    reserved.reserve(c->recipients.size());
+    reserved.reserve(selected.size());
 
-    for (auto& target : c->recipients)
+    for (auto* target : selected)
     {
-        if (!target.recipient) continue;
-        if (!target.recipient->reserve(message, target.channel_in))
+        if (!target->recipient) continue;
+        if (!target->recipient->reserve(message, target->channel_in))
         {
             for (auto* entry : reserved)
             {
@@ -413,14 +452,14 @@ OpRes Recipient::broadcast(msg_ptr& message, HASH32 channel_out)
             }
             return OR_Failure;
         }
-        reserved.push_back(&target);
+        reserved.push_back(target);
     }
 
     OpRes res = OR_OK;
-    for (auto& target : c->recipients)
+    for (auto* target : selected)
     {
-        if (!target.recipient || &target == last) continue;
-        OpRes r = target.recipient->send_deep(message, target.channel_in);
+        if (!target->recipient || target == last) continue;
+        OpRes r = target->recipient->send_deep(message, target->channel_in);
         if (r.fail()) res = OR_Failure;
     }
 
@@ -438,13 +477,26 @@ OpRes Recipient::broadcast_deep(msg_ptr& message, HASH32 channel_out)
     RecipientChannel* c = _channel_nomutex(channel_out);
     if (!c || c->recipients.empty()) return OR_NotFound;
 
-    std::vector<RecipientTarget*> reserved;
-    reserved.reserve(c->recipients.size());
-
+    std::vector<RecipientTarget*> selected;
+    selected.reserve(c->recipients.size());
     for (auto& target : c->recipients)
     {
         if (!target.recipient) continue;
-        if (!target.recipient->reserve(message, target.channel_in))
+
+        const uint32_t decimation = target.decimation == 0u ? 1u : target.decimation;
+        const bool notify = target.decimationCounter == 0u;
+        target.decimationCounter = (target.decimationCounter + 1u) % decimation;
+        if (notify) selected.push_back(&target);
+    }
+    if (selected.empty()) return OR_OK;
+
+    std::vector<RecipientTarget*> reserved;
+    reserved.reserve(selected.size());
+
+    for (auto* target : selected)
+    {
+        if (!target->recipient) continue;
+        if (!target->recipient->reserve(message, target->channel_in))
         {
             for (auto* entry : reserved)
             {
@@ -452,14 +504,119 @@ OpRes Recipient::broadcast_deep(msg_ptr& message, HASH32 channel_out)
             }
             return OR_Failure;
         }
-        reserved.push_back(&target);
+        reserved.push_back(target);
     }
 
     OpRes res = OR_OK;
+    for (auto* target : selected)
+    {
+        if (!target->recipient) continue;
+        OpRes r = target->recipient->send_deep(message, target->channel_in);
+        if (r.fail()) res = OR_Failure;
+    }
+
+    return res;
+}
+//=============================================================================
+OpRes Recipient::broadcast_priority(msg_ptr& message, HASH32 channel_out)
+{
+    if (!message) return OR_Failure;
+
+    MutexLocker loc(m_mutex);
+    RecipientChannel* c = _channel_nomutex(channel_out);
+    if (!c || c->recipients.empty()) return OR_NotFound;
+
+    std::vector<RecipientTarget*> selected;
+    selected.reserve(c->recipients.size());
     for (auto& target : c->recipients)
     {
         if (!target.recipient) continue;
-        OpRes r = target.recipient->send_deep(message, target.channel_in);
+        selected.push_back(&target);
+    }
+    if (selected.empty()) return OR_OK;
+
+    RecipientTarget* last = nullptr;
+    for (auto it = selected.rbegin(); it != selected.rend(); ++it)
+    {
+        if ((*it)->recipient)
+        {
+            last = *it;
+            break;
+        }
+    }
+
+    if (!last) return OR_NotFound;
+
+    std::vector<RecipientTarget*> reserved;
+    reserved.reserve(selected.size());
+
+    for (auto* target : selected)
+    {
+        if (!target->recipient) continue;
+        if (!target->recipient->reserve(message, target->channel_in))
+        {
+            for (auto* entry : reserved)
+            {
+                entry->recipient->reserve_revert(message, entry->channel_in);
+            }
+            return OR_Failure;
+        }
+        reserved.push_back(target);
+    }
+
+    OpRes res = OR_OK;
+    for (auto* target : selected)
+    {
+        if (!target->recipient || target == last) continue;
+        OpRes r = target->recipient->send_deep(message, target->channel_in);
+        if (r.fail()) res = OR_Failure;
+    }
+
+    OpRes r = last->recipient->send(message, last->channel_in);
+    if (r.fail()) res = OR_Failure;
+
+    return res;
+}
+//=============================================================================
+OpRes Recipient::broadcast_priority_deep(msg_ptr& message, HASH32 channel_out)
+{
+    if (!message) return OR_Failure;
+
+    MutexLocker loc(m_mutex);
+    RecipientChannel* c = _channel_nomutex(channel_out);
+    if (!c || c->recipients.empty()) return OR_NotFound;
+
+    std::vector<RecipientTarget*> selected;
+    selected.reserve(c->recipients.size());
+    for (auto& target : c->recipients)
+    {
+        if (!target.recipient) continue;
+        selected.push_back(&target);
+    }
+    if (selected.empty()) return OR_OK;
+
+    std::vector<RecipientTarget*> reserved;
+    reserved.reserve(selected.size());
+
+    for (auto* target : selected)
+    {
+        if (!target->recipient) continue;
+        if (!target->recipient->reserve(message, target->channel_in))
+        {
+            for (auto* entry : reserved)
+            {
+                entry->recipient->reserve_revert(message, entry->channel_in);
+            }
+            return OR_Failure;
+        }
+        reserved.push_back(target);
+    }
+
+    OpRes res = OR_OK;
+    for (auto* target : selected)
+    {
+        if (!target->recipient) continue;
+        OpRes r = target->recipient->send_deep(message, target->channel_in);
         if (r.fail()) res = OR_Failure;
     }
 
@@ -497,6 +654,8 @@ OpRes Recipient::send(msg_ptr& message, HASH32 channel_in)
 
         q->queueBytes += msgBytes;
         q->queue.push_back(std::move(message));  // consumed only here
+        ++q->newMsgCount;
+        ++m_newMsgCountTotal;
 
         _updatePeaks_nomutex(*q);
         _updateTotalPeaks_nomutex();
@@ -567,6 +726,8 @@ OpRes Recipient::send_deep(const msg_ptr& src, HASH32 channel_in)
         first = q->queue.empty();
         q->queueBytes += copyBytes;
         q->queue.push_back(std::move(copy));
+        ++q->newMsgCount;
+        ++m_newMsgCountTotal;
 
         _updatePeaks_nomutex(*q);
         _updateTotalPeaks_nomutex();
@@ -640,6 +801,24 @@ crb::SIZE Recipient::getQueueCount(HASH32 channel_in) const
     const QueueState* q = _q_nomutex(channel_in);
     if (!q) return 0;
     return (crb::SIZE)q->queue.size();
+}
+//=============================================================================
+crb::SIZE Recipient::getNewMsgCount()
+{
+    MutexLocker loc(m_mutex);
+    const crb::SIZE count = m_newMsgCountTotal;
+    m_newMsgCountTotal = 0;
+    return count;
+}
+//=============================================================================
+crb::SIZE Recipient::getNewMsgCount(HASH32 channel_in)
+{
+    MutexLocker loc(m_mutex);
+    QueueState* q = _q_nomutex(channel_in);
+    if (!q) return 0;
+    const crb::SIZE count = q->newMsgCount;
+    q->newMsgCount = 0;
+    return count;
 }
 //=============================================================================
 crb::LSIZE Recipient::getPeakBytes() const

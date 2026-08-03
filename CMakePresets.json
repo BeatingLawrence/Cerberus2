@@ -34,7 +34,7 @@
       }
     },
     {
-      "name": "remote-arm64",
+      "name": "gcc-remote-arm64",
       "generator": "Unix Makefiles",
       "toolchainFile": "${sourceDir}/cmake/toolchains/remote-arm64.cmake",
       "cacheVariables": {

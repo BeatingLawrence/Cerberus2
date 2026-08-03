@@ -6,6 +6,7 @@
 #include <dirent.h>
 #include <sys/fcntl.h>
 #include <sys/types.h>
+#include <unistd.h>
 #endif
 #include <string.h>
 
