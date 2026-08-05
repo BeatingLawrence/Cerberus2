@@ -383,7 +383,7 @@ crb::OpRes IniDataFile::enforce(const std::string& key, const Opaque& value, con
 
     if (expected == DT_Invalid) expected = valueType(value.get());
 
-    if (!isType(key, expected)) return write(key, value, section);
+    if (type(key, section) != expected) return write(key, value, section);
 
     return OR_OK;
 }
