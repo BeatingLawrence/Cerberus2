@@ -745,6 +745,9 @@ void crb::Opaque::setDouble(double val)
 {
     value = CerberusUtils::strPrint_float(static_cast<long double>(val));
     CerberusUtils::cleanNumber(value);  // normalize representation (e.g., remove trailing zeros)
+    // Preserve the caller's numeric category: an integral-valued double must
+    // still be distinguishable from an integer by type().
+    if (matches_pattern(value, kOpaqueIntPattern)) value += ".0";
 }
 //=============================================================================
 void crb::Opaque::setBool(bool val) { value = val ? "true" : "false"; }

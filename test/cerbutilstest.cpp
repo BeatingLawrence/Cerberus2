@@ -18,6 +18,14 @@ TEST(utilityTest, misc)
     EXPECT_FALSE(CerberusUtils::areEqual("hello", "hey", crb::WM_CaseSensitive));
 }
 
+TEST(utilityTest, opaqueDoublePrecision)
+{
+    Opaque small(1.0e-12);
+    EXPECT_EQ(small.type(), DT_Double);
+    EXPECT_DOUBLE_EQ(small.getDouble(), 1.0e-12);
+    EXPECT_NE(small.get(), "0.0");
+}
+
 TEST(utilityTest, regex)
 {
     std::string s("hello, this is the Cerberus test suite");

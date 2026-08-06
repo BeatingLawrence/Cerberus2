@@ -123,7 +123,10 @@ std::string CerberusUtils::strPrint_uint(uint64_t v) { return strPrint("%" PRIu6
 //=============================================================================
 std::string CerberusUtils::strPrint_int(int64_t v) { return strPrint("%" PRIi64, v); }
 //=============================================================================
-std::string CerberusUtils::strPrint_float(long double v) { return strPrint("%Lf", v); }
+std::string CerberusUtils::strPrint_float(long double v)
+{
+    return strPrint("%.*Lg", std::numeric_limits<long double>::max_digits10, v);
+}
 //=============================================================================
 std::string CerberusUtils::toLower(const std::string& str)
 {
