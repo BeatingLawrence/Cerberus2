@@ -669,7 +669,8 @@ crb::SocketCloser::~SocketCloser()
 namespace
 {
     const char* kOpaqueIntPattern    = "[-+]?\\d+";
-    const char* kOpaqueDoublePattern = "[-+]?(\\d+\\.\\d+|\\d+\\.|\\.\\d+)";
+    const char* kOpaqueDoublePattern =
+        "[-+]?((\\d+(\\.\\d*)?|\\.\\d+)[eE][-+]?\\d+|\\d+\\.\\d*|\\.\\d+)";
     const char* kOpaqueBoolPattern   = "(true|false)";
 
     inline bool matches_pattern(const std::string& value, const char* pattern)
@@ -731,6 +732,8 @@ crb::DataType crb::Opaque::type() const
 }
 //=============================================================================
 const std::string& crb::Opaque::get() const { return value; }
+//=============================================================================
+bool crb::Opaque::isEmpty() const { return value.empty(); }
 //=============================================================================
 void crb::Opaque::set(const std::string& str) { value = str; }
 //=============================================================================

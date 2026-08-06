@@ -438,6 +438,13 @@ bool Cerberus::exists(const std::string& key, const std::string& section)
     return Cerberus::framework.core.data->iniFile().exists(key, section);
 }
 //=============================================================================
+std::vector<IniKey> Cerberus::listIniKeys()
+{
+    Cerberus::framework.core.isReadySevere();
+    auto locker = Cerberus::framework.core.getLocker();
+    return Cerberus::framework.core.data->iniFile().listKeys();
+}
+//=============================================================================
 DataType Cerberus::type(const std::string& key, const std::string& section)
 {
     Cerberus::framework.core.isReadySevere();

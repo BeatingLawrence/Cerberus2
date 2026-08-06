@@ -9,6 +9,12 @@
 
 namespace crb
 {
+    struct IniKey
+    {
+        std::string section;
+        std::string key;
+    };
+
     class IniDataFile
     {
        private:
@@ -48,7 +54,7 @@ namespace crb
         Line* search(const std::string& key, int16_t sectionId);
         Line* search(const std::string& key, const std::string& section);
 
-        std::string getSectionName(int16_t sectionId);
+        std::string getSectionName(int16_t sectionId) const;
         int16_t getSectionId(const std::string& name);
         int16_t addNewSection(const std::string& name);
 
@@ -78,6 +84,9 @@ namespace crb
         // If a not ignoreable error has been encountered, OR_Failure is returned.
         // If the given path is not valid, OR_InvalidFile is returned.
         CERBERUS_EXPORT OpRes load();
+
+        // Returns all section/key pairs currently loaded in memory.
+        CERBERUS_EXPORT std::vector<IniKey> listKeys() const;
 
         // Checks if a key exists in the memory
         CERBERUS_EXPORT bool exists(const std::string& key,

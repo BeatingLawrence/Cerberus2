@@ -33,7 +33,7 @@ IniDataFile::Line* IniDataFile::search(const std::string& key, const std::string
     return search(key, sectionId);
 }
 //=============================================================================
-std::string IniDataFile::getSectionName(int16_t sectionId)
+std::string IniDataFile::getSectionName(int16_t sectionId) const
 {
     for (auto&& el : m_sections)
     {
@@ -219,7 +219,7 @@ void IniDataFile::printDebug()
 //=============================================================================
 IniDataFile::IniDataFile(const std::string& fileName)
     : m_file(fileName),
-      m_isValidRegex("[a-z][^=]*[=]{1} *[^=]+",
+      m_isValidRegex("[a-z][^=]*[=]{1} *[^=]*",
                      CerberusRegex::ECMAScript | CerberusRegex::Optimize | CerberusRegex::ICase)
 {
     // noop
@@ -317,6 +317,18 @@ OpRes IniDataFile::load()
     }
 }
 //=============================================================================
+std::vector<IniKey> IniDataFile::listKeys() const
+{
+    std::vector<IniKey> result;
+    result.reserve(m_lines.size());
+    for (const auto& line : m_lines)
+    {
+        if (!line.sectionSpecifier && !line.key.empty())
+            result.push_back({getSectionName(line.sectionId), line.key});
+    }
+    return result;
+}
+//=============================================================================
 bool IniDataFile::exists(const std::string& key, const std::string& section)
 {
     return (search(key, section) != nullptr);
@@ -340,7 +352,7 @@ crb::OpRes IniDataFile::write(const std::string& key, const Opaque& value, const
     std::string k = CerberusUtils::removeBlank_copy(key);
     std::string v = CerberusUtils::removeBlank_copy(value.get());
 
-    if (k.empty() || v.empty()) return OR_WrongArgument;
+    if (k.empty()) return OR_WrongArgument;
 
     DataType type = value.type();
     if (type == DT_Invalid) type = valueType(v);
@@ -360,7 +372,12 @@ crb::OpRes IniDataFile::write(const std::string& key, const Opaque& value, const
     {
         // keep type consistency when both sides have a concrete type
         auto existingType = valueType(found->value);
-        if (type != DT_Invalid && existingType != DT_Invalid && existingType != type) return OR_WrongType;
+        if (value.isEmpty() && existingType != DT_Invalid) return OR_WrongType;
+        const bool integerToDouble = existingType == DT_Double && type == DT_Integer;
+        if (type != DT_Invalid && existingType != DT_Invalid && existingType != type && !integerToDouble)
+            return OR_WrongType;
+        // Preserve the declared numeric kind when an integral value is written to a double key.
+        if (integerToDouble) v += ".0";
         found->value = v;
     }
 
@@ -369,11 +386,12 @@ crb::OpRes IniDataFile::write(const std::string& key, const Opaque& value, const
 //=============================================================================
 crb::OpRes IniDataFile::enforce(const std::string& key, const Opaque& value, const std::string& section)
 {
-    if (key.empty() || value.get().empty()) return OR_WrongArgument;
+    if (key.empty() || value.isEmpty()) return OR_WrongArgument;
 
     auto res = read(key, section);
 
     if (res.fail()) return write(key, value, section);
+    if (res.value.isEmpty()) return write(key, value, section);
 
     // key exists: ensure type consistency
     DataType expected = value.type() == DT_Double    ? DT_Double

@@ -822,6 +822,7 @@ namespace crb
         // return the contained type of data. priority: double(highest) > integer > bool > invalid
         CERBERUS_EXPORT DataType type() const;
         CERBERUS_EXPORT const std::string& get() const;
+        CERBERUS_EXPORT bool isEmpty() const;
 
         void set(const std::string& str);  // set the string value
         void setInt(int64_t val);          // set the integer value

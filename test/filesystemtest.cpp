@@ -114,6 +114,39 @@ TEST(iniDataFileTest, write)
     EXPECT_EQ(file.read("integer_value").value.getInt(), (uint64_t)1010);
 }
 
+TEST(iniDataFileTest, loadEmptyValues)
+{
+    File writer("empty-values.ini", crb::FOM_ReadWriteTrunc);
+    ASSERT_TRUE(writer.open().ok());
+    ASSERT_TRUE(writer.write("[AUTH]\ncustomer_capabilities =\nspectator_capabilities = # optional\n").ok());
+    writer.close();
+
+    IniDataFile ini("empty-values.ini");
+    EXPECT_TRUE(ini.load().ok());
+    EXPECT_TRUE(ini.exists("customer_capabilities", "AUTH"));
+    EXPECT_TRUE(ini.exists("spectator_capabilities", "AUTH"));
+    EXPECT_TRUE(ini.read("customer_capabilities", "AUTH").value.get().empty());
+    EXPECT_TRUE(ini.read("spectator_capabilities", "AUTH").value.get().empty());
+
+    EXPECT_TRUE(ini.write("customer_capabilities", Opaque("enabled"), "AUTH").ok());
+    EXPECT_TRUE(ini.write("customer_capabilities", Opaque(""), "AUTH").ok());
+    EXPECT_TRUE(ini.write("new_empty_value", Opaque(""), "AUTH").ok());
+    EXPECT_EQ(ini.enforce("required_value", Opaque(""), "AUTH"), OR_WrongArgument);
+    EXPECT_TRUE(ini.read("customer_capabilities", "AUTH").value.isEmpty());
+    EXPECT_TRUE(ini.read("new_empty_value", "AUTH").value.isEmpty());
+
+    EXPECT_TRUE(ini.write("numeric", Opaque((int64_t)10), "AUTH").ok());
+    EXPECT_EQ(ini.write("numeric", Opaque(""), "AUTH"), OR_WrongType);
+
+    IniDataFile reloaded("empty-values.ini");
+    EXPECT_TRUE(reloaded.load().ok());
+    EXPECT_TRUE(reloaded.read("customer_capabilities", "AUTH").value.isEmpty());
+    EXPECT_TRUE(reloaded.read("new_empty_value", "AUTH").value.isEmpty());
+
+    File cleanup("empty-values.ini");
+    cleanup.remove();
+}
+
 TEST(iniDataFileTest, modify)
 {
     IniDataFile file("write.ini");

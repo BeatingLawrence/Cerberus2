@@ -183,6 +183,7 @@ namespace crb
         // Configuration file (IniDataFile) access
         static void setFileName(const std::string& fileName);
         static OpRes load();
+        static std::vector<IniKey> listIniKeys();
         static bool exists(const std::string& key, const std::string& section = MAIN_SECTION);
         static DataType type(const std::string& key, const std::string& section = MAIN_SECTION);
         static bool isType(const std::string& key, DataType type);
