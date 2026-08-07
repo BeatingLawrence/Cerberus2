@@ -18,19 +18,34 @@ function(cerberus_link_boost_regex target)
     if(NOT CERBERUS_BOOST_ROOT)
       message(FATAL_ERROR
         "CERBERUS_BOOST_REGEX_STATIC is ON, but CERBERUS_BOOST_ROOT is empty. "
-        "Set CERBERUS_BOOST_ROOT to a Boost.Regex source root containing include/boost/regex.hpp "
+        "Set CERBERUS_BOOST_ROOT to either a Boost source root containing boost/regex.hpp "
+        "and libs/regex/src/*.cpp, a Boost.Regex module root containing include/boost/regex.hpp "
         "and src/*.cpp, or set CERBERUS_BOOST_REGEX_STATIC=OFF "
         "to link the external libboost_regex.so runtime dependency."
       )
     endif()
 
     get_filename_component(CERBERUS_BOOST_ROOT_ABS "${CERBERUS_BOOST_ROOT}" ABSOLUTE)
-    set(CERBERUS_BOOST_REGEX_INCLUDE_DIR "${CERBERUS_BOOST_ROOT_ABS}/include")
-    set(CERBERUS_BOOST_REGEX_SRC_DIR "${CERBERUS_BOOST_ROOT_ABS}/src")
 
-    if(NOT EXISTS "${CERBERUS_BOOST_REGEX_INCLUDE_DIR}/boost/regex.hpp")
+    if(EXISTS "${CERBERUS_BOOST_ROOT_ABS}/include/boost/regex.hpp")
+      set(CERBERUS_BOOST_REGEX_INCLUDE_DIR "${CERBERUS_BOOST_ROOT_ABS}/include")
+    elseif(EXISTS "${CERBERUS_BOOST_ROOT_ABS}/boost/regex.hpp")
+      set(CERBERUS_BOOST_REGEX_INCLUDE_DIR "${CERBERUS_BOOST_ROOT_ABS}")
+    else()
       message(FATAL_ERROR
-        "CERBERUS_BOOST_ROOT is set to '${CERBERUS_BOOST_ROOT_ABS}', but include/boost/regex.hpp was not found"
+        "CERBERUS_BOOST_ROOT is set to '${CERBERUS_BOOST_ROOT_ABS}', but neither "
+        "include/boost/regex.hpp nor boost/regex.hpp was found"
+      )
+    endif()
+
+    if(EXISTS "${CERBERUS_BOOST_ROOT_ABS}/src")
+      set(CERBERUS_BOOST_REGEX_SRC_DIR "${CERBERUS_BOOST_ROOT_ABS}/src")
+    elseif(EXISTS "${CERBERUS_BOOST_ROOT_ABS}/libs/regex/src")
+      set(CERBERUS_BOOST_REGEX_SRC_DIR "${CERBERUS_BOOST_ROOT_ABS}/libs/regex/src")
+    else()
+      message(FATAL_ERROR
+        "CERBERUS_BOOST_REGEX_STATIC requires Boost.Regex sources, but neither "
+        "'${CERBERUS_BOOST_ROOT_ABS}/src' nor '${CERBERUS_BOOST_ROOT_ABS}/libs/regex/src' was found"
       )
     endif()
 
@@ -61,7 +76,11 @@ function(cerberus_link_boost_regex target)
     add_library(cerberus_boost_regex_static STATIC ${CERBERUS_BOOST_REGEX_SOURCES})
     target_include_directories(cerberus_boost_regex_static PUBLIC "${CERBERUS_BOOST_REGEX_INCLUDE_DIR}")
     target_compile_definitions(cerberus_boost_regex_static PUBLIC BOOST_REGEX_STANDALONE)
-    if(NOT WINDOWS_SYSTEM)
+    if(MSVC)
+      target_compile_definitions(cerberus_boost_regex_static PRIVATE _CRT_SECURE_NO_WARNINGS)
+      target_compile_options(cerberus_boost_regex_static PRIVATE /wd4267)
+    endif()
+    if(NOT MSVC)
       message(STATUS "Building static Boost.Regex with position independent code")
       set_target_properties(cerberus_boost_regex_static PROPERTIES POSITION_INDEPENDENT_CODE ON)
     endif()

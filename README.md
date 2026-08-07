@@ -12,26 +12,72 @@ Install the system development packages before configuring CMake:
 sudo apt install libboost-regex-dev libssl-dev
 ```
 
-Cerberus always asks CMake to use the static Boost.Regex library when using the
-system Boost package. On Debian, `libboost-regex-dev` provides the required
-headers and static library, so no `CERBERUS_BOOST_ROOT` path is needed for a
-normal Linux build.
+The Boost.Regex linkage mode is controlled by the CMake switches documented
+below.
+
+#### Boost.Regex configuration
+Cerberus uses Boost.Regex through the CMake option `CERBERUS_BOOST_REGEX_STATIC`.
+
+When `CERBERUS_BOOST_REGEX_STATIC=ON`, which is the default, CMake compiles
+Boost.Regex sources into an internal static library named
+`cerberus_boost_regex_static` and links that library into `Cerberus`. In this
+mode `CERBERUS_BOOST_ROOT` must point to Boost sources, not only to a directory
+containing prebuilt `.lib`, `.a`, `.so`, or `.dll` files.
+
+`CERBERUS_BOOST_ROOT` accepts either of these layouts:
+
+```
+C:/path/to/boost_1_82_0/
+  boost/regex.hpp
+  libs/regex/src/*.cpp
+```
+
+or:
+
+```
+C:/path/to/boost-regex-module/
+  include/boost/regex.hpp
+  src/*.cpp
+```
+
+Example:
+
+```
+cmake --preset msvc -DCERBERUS_BOOST_ROOT="C:/Users/lab/Documents/boost_1_82_0"
+```
+
+On MSVC, Boost.Regex is compiled as third-party code. Cerberus suppresses the
+known Boost warnings for unsafe CRT names and `size_t` to `int` conversions only
+on the internal Boost.Regex target; warnings for Cerberus sources are not
+disabled.
+
+When `CERBERUS_BOOST_REGEX_STATIC=OFF`, CMake does not compile Boost.Regex
+sources. It calls `find_package(Boost COMPONENTS regex)` and links the external
+Boost.Regex library found for the active toolchain. Use this mode when Boost is
+installed and discoverable by CMake, for example through system packages on
+Linux or through a toolchain-specific Boost installation.
+
+Example:
+
+```
+cmake --preset gcc -B build/gcc-debug -DCMAKE_BUILD_TYPE=Debug -DCERBERUS_BOOST_REGEX_STATIC=OFF
+```
 
 #### Quick Start
 1. Local build for the current machine:
-   `cmake --preset gcc -B build/gcc-debug -DCMAKE_BUILD_TYPE=Debug`
+   `cmake --preset gcc -B build/gcc-debug -DCMAKE_BUILD_TYPE=Debug -DCERBERUS_BOOST_REGEX_STATIC=OFF`
    `cmake --build build/gcc-debug --target Cerberus`
 2. Local Release build for the current machine:
-   `cmake --preset gcc -B build/gcc-release -DCMAKE_BUILD_TYPE=Release`
+   `cmake --preset gcc -B build/gcc-release -DCMAKE_BUILD_TYPE=Release -DCERBERUS_BOOST_REGEX_STATIC=OFF`
    `cmake --build build/gcc-release --target Cerberus`
 3. Remote ARM64 build with remote sysroot bootstrap during configure:
    `export CERBERUS_REMOTE_SSH_TARGET="user@target-host"`
-   `cmake --preset remote-arm64 -B build/remote-arm64-debug -DCMAKE_BUILD_TYPE=Debug`
+   `cmake --preset gcc-remote-arm64 -B build/remote-arm64-debug -DCMAKE_BUILD_TYPE=Debug -DCERBERUS_BOOST_REGEX_STATIC=OFF`
    `cmake --build build/remote-arm64-debug --target Cerberus`
 4. Remote ARM64 build with extra synced target paths:
    `export CERBERUS_REMOTE_SSH_TARGET="user@target-host"`
    `export CERBERUS_REMOTE_EXTRA_SYNC_PATHS="/usr/local;/opt/vendor"`
-   `cmake --preset remote-arm64 -B build/remote-arm64-release -DCMAKE_BUILD_TYPE=Release`
+   `cmake --preset gcc-remote-arm64 -B build/remote-arm64-release -DCMAKE_BUILD_TYPE=Release -DCERBERUS_BOOST_REGEX_STATIC=OFF`
    `cmake --build build/remote-arm64-release --target Cerberus`
 
 #### Development Environment Build (suggested for QTCreator)
