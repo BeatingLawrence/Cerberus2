@@ -61,8 +61,8 @@ namespace crb
         CERBERUS_EXPORT JsonData(const std::string& name, const JsonData& data);
 
         // Iterators
-        Iterator<JsonData> begin();
-        Iterator<JsonData> end();
+        CERBERUS_EXPORT Iterator<JsonData> begin();
+        CERBERUS_EXPORT Iterator<JsonData> end();
         ConstIterator<JsonData> begin() const;
         ConstIterator<JsonData> end() const;
 
@@ -72,7 +72,7 @@ namespace crb
 
         // Get an element of the object.
         // If no item is found, an invalid JsonData will be returned
-        JsonData get(const std::string& name);
+        CERBERUS_EXPORT JsonData get(const std::string& name);
 
         // Search an element in this object and all its children recursively.
         // If no item is found, an invalid JsonData will be returned.
@@ -87,10 +87,10 @@ namespace crb
         CERBERUS_EXPORT bool isValid() const;
 
         // Check if the object is a Json null
-        bool isNull() const;
+        CERBERUS_EXPORT bool isNull() const;
 
         // Check if the object is a Json number
-        bool isNumber() const;
+        CERBERUS_EXPORT bool isNumber() const;
 
         // Check if the object is a Json string
         bool isString() const;
@@ -99,7 +99,7 @@ namespace crb
         bool isBoolean() const;
 
         // Check if the object is a Json array
-        bool isArray() const;
+        CERBERUS_EXPORT bool isArray() const;
 
         // Check if the object is a Json object
         bool isObject() const;
@@ -121,17 +121,17 @@ namespace crb
         OpRes checkFix();
 
         // Convert the object to a floating point numeric value
-        FloatOpRes toNumber() const;
+        CERBERUS_EXPORT FloatOpRes toNumber() const;
 
         // Convert the object to an integer numeric value
-        IntOpRes toIntNumber() const;
+        CERBERUS_EXPORT IntOpRes toIntNumber() const;
 
         // Convert the object to a string value
         // The string will not contain initial and final "
-        StringOpRes toString() const;
+        CERBERUS_EXPORT StringOpRes toString() const;
 
         // Convert the object to a bool value (true, false)
-        BoolOpRes toBool() const;
+        CERBERUS_EXPORT BoolOpRes toBool() const;
 
         // Set the name of the object
         JsonData& setName(const std::string& name);
@@ -156,7 +156,7 @@ namespace crb
         JsonData& add(bool value);
 
         // Remove all the nested object only
-        JsonData& clear();
+        CERBERUS_EXPORT JsonData& clear();
 
         // Parse the given ByteBuffer and fill this instance using the obtained data
         OpRes parse(const ByteBuffer& buffer);
@@ -168,7 +168,7 @@ namespace crb
         CERBERUS_EXPORT OpResData<ByteBuffer> generate() const;
 
         // Write the generated data to the given file. The File must be open
-        OpRes generate(File& file) const;
+        CERBERUS_EXPORT OpRes generate(File& file) const;
 
         // Print the content using a debug formatting rule
         CERBERUS_EXPORT void toStr(std::string& str, uint8_t level = 0) const;
