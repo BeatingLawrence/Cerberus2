@@ -55,6 +55,8 @@
 #include "../time/timeframe.h"
 #include "./threadbase.h"
 
+#include <mutex>
+
 #if !defined(WINDOWS_SYSTEM) && !defined(_WIN32) && !defined(WIN32)
 #include <pthread.h>
 #endif
@@ -70,6 +72,9 @@ namespace crb
 #else
         pthread_t m_pthread;
 #endif
+        std::mutex m_joinMutex;
+        bool m_joined;
+        bool m_detached;
 
         SplittedTime m_time;
         time::SysTimer m_periodTimer;

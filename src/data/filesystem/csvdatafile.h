@@ -8,6 +8,12 @@
 
 namespace crb
 {
+    enum CSVLoadMode
+    {
+        CSVLM_Strict,
+        CSVLM_Opaque
+    };
+
     class CSVDataFile
     {
         File m_file;                          // underlying file handle
@@ -45,7 +51,14 @@ namespace crb
         // file, the result is OR_OK but it has the optional OR_Failure, to indicate that the operation
         // retrieved all possible information from the file but some records was not correctly loaded and has
         // been discarded.
-        CERBERUS_EXPORT OpRes load();
+        // CSVLM_Strict preserves the historical behavior: the first record
+        // determines each column type and incompatible records are discarded.
+        // Integer and double renderings are treated as compatible within the
+        // same numeric column, so mixing "8192000" and "1365333.333333" is
+        // accepted. CSVLM_Opaque only validates the CSV shape and retains every
+        // field as text. This is useful for nullable or explicitly-schema'd
+        // catalogs.
+        CERBERUS_EXPORT OpRes load(CSVLoadMode mode = CSVLM_Strict);
 
         // Return the loaded number of records. The header is excluded and not considered a record
         CERBERUS_EXPORT LSIZE size() const;

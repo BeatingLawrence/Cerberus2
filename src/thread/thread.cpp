@@ -558,6 +558,9 @@ Thread::Thread(ThreadPeriodicity periodicity, const TimeFrame& time, LSIZE stack
 #else
       m_pthread(),
 #endif
+      m_joinMutex(),
+      m_joined(false),
+      m_detached(false),
       m_time{},
       m_periodTimer(),
       m_overrun(false),
@@ -582,6 +585,9 @@ Thread::Thread(LSIZE stackSize, const CoreSet& coreSet)
 #else
       m_pthread(),
 #endif
+      m_joinMutex(),
+      m_joined(false),
+      m_detached(false),
       m_time{},
       m_periodTimer(),
       m_overrun(false),
@@ -606,6 +612,9 @@ Thread::Thread(ThreadPeriodicity periodicity, LSIZE stackSize, const CoreSet& co
 #else
       m_pthread(),
 #endif
+      m_joinMutex(),
+      m_joined(false),
+      m_detached(false),
       m_time{},
       m_periodTimer(),
       m_overrun(false),
@@ -650,10 +659,13 @@ IntOpRes Thread::join(bool stop)
         start();      // force the thread to run
     }
 
+    std::lock_guard<std::mutex> joinLock(m_joinMutex);
+    if (m_joined) return m_retValue;
+    if (m_detached) return OR_ThreadNotJoinable;
+
 #ifdef WINDOWS_SYSTEM
     if (!m_threadHandle)
     {
-        if (isDead()) return m_retValue;
         return OR_ThreadNotJoinable;
     }
 
@@ -667,10 +679,9 @@ IntOpRes Thread::join(bool stop)
 
     closeThreadHandle(m_threadHandle);
     m_threadId = 0;
+    m_joined   = true;
     return m_retValue;
 #else
-    if (isDead()) return m_retValue;
-
     int ret = pthread_join(m_pthread, NULL);
 
     if (ret)
@@ -687,16 +698,21 @@ IntOpRes Thread::join(bool stop)
         }
     }
 
+    m_joined = true;
     return m_retValue;
 #endif
 }
 //=============================================================================
 crb::OpRes Thread::detach()
 {
+    std::lock_guard<std::mutex> joinLock(m_joinMutex);
+    if (m_joined || m_detached) return OR_ThreadNotJoinable;
+
 #ifdef WINDOWS_SYSTEM
     if (!m_threadHandle) return OR_ThreadNotJoinable;
     closeThreadHandle(m_threadHandle);
     m_threadId = 0;
+    m_detached = true;
     return OR_OK;
 #else
     int ret = pthread_detach(m_pthread);
@@ -708,6 +724,7 @@ crb::OpRes Thread::detach()
         return toReturn;
     }
 
+    m_detached = true;
     return OR_OK;
 #endif
 }

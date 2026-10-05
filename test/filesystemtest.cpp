@@ -317,6 +317,50 @@ TEST(csvDataFileTest, loadReadWrite)
     File(fname).remove();
 }
 
+TEST(csvDataFileTest, stringColumn)
+{
+    const char* fname = "csvdatafile_string_test.csv";
+    {
+        File f(fname, crb::FOM_ReadWriteTrunc);
+        ASSERT_TRUE(f.open().ok());
+        ASSERT_TRUE(f.writeLine("name,value").ok());
+        ASSERT_TRUE(f.writeLine("1.2Mbps,1200000").ok());
+        ASSERT_TRUE(f.writeLine("50Kbps,50000").ok());
+    }
+
+    CSVDataFile csv(fname);
+    ASSERT_TRUE(csv.load().ok());
+    ASSERT_EQ(csv.size(), static_cast<crb::SIZE>(2));
+    EXPECT_EQ(csv.read(0, 0).get(), "1.2Mbps");
+    EXPECT_EQ(csv.read(1, 0).get(), "50Kbps");
+    File(fname).remove();
+}
+
+TEST(csvDataFileTest, numericColumnMixesIntegerAndDouble)
+{
+    const char* fname = "csvdatafile_numeric_test.csv";
+    {
+        File f(fname, crb::FOM_ReadWriteTrunc);
+        ASSERT_TRUE(f.open().ok());
+        ASSERT_TRUE(f.writeLine("name,ddc_rate").ok());
+        // The first row fixes the column type as integer, while later rows are
+        // fractional. Both are valid numeric renderings and must be retained.
+        ASSERT_TRUE(f.writeLine("1.2Mbps,8192000").ok());
+        ASSERT_TRUE(f.writeLine("50Kbps,2457600").ok());
+        ASSERT_TRUE(f.writeLine("50Kbps_1.3653,1365333.333333").ok());
+        f.close();
+    }
+
+    CSVDataFile csv(fname);
+    auto res = csv.load();
+    ASSERT_TRUE(res.ok());
+    EXPECT_FALSE(res.hasOptional(OR_Failure));
+    ASSERT_EQ(csv.size(), static_cast<crb::SIZE>(3));
+    EXPECT_EQ(csv.read(0, 1).getDouble(), 8192000.0);
+    EXPECT_NEAR(csv.read(2, 1).getDouble(), 1365333.333333, 1e-3);
+    File(fname).remove();
+}
+
 TEST(csvDataFileTest, largeSequential)
 {
     const char* fname = "csvdatafile_seq.csv";

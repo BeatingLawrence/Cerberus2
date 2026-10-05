@@ -32,6 +32,30 @@ TEST(threadTest, simple_thread_creation_destruction)
     thread.join(true);
 }
 
+class OneShotThread : public crb::Thread
+{
+   private:
+    int tick() override { return 37; }
+
+   public:
+    OneShotThread()
+        : crb::Thread(crb::TP_OneShot)
+    {
+    }
+};
+
+TEST(threadTest, join_already_dead_thread_performs_native_join)
+{
+    OneShotThread thread;
+    thread.start();
+    while (!thread.isDead())
+        Thread::sleep(TimeFrame(1, TimeFrame::U_MilliSecond));
+
+    EXPECT_EQ(thread.join().expect().value, 37);
+    EXPECT_EQ(thread.detach(), OR_ThreadNotJoinable);
+    EXPECT_EQ(thread.join().expect().value, 37);
+}
+
 TEST(threadTest, derived_thread_creation)
 {
     TestThread thread1("test-Thread1");

@@ -18,6 +18,19 @@ namespace
         return false;
     }
 
+    // In strict mode the first data row fixes each column type. Integers and
+    // doubles belong to the same numeric family, so a column that legitimately
+    // mixes integral and fractional renderings (for example a sample-rate
+    // column containing both "8192000" and "1365333.333333") must not discard
+    // otherwise valid records.
+    inline bool isTypeCompatible(DataType actual, DataType expected)
+    {
+        if (actual == expected) return true;
+        const bool actualNumeric = actual == DT_Integer || actual == DT_Double;
+        const bool expectedNumeric = expected == DT_Integer || expected == DT_Double;
+        return actualNumeric && expectedNumeric;
+    }
+
     struct ParsedRow
     {
         MultiString fields;
@@ -120,12 +133,10 @@ namespace
                 continue;
             }
 
-            if (isKnownDelimiter(c) && c != delim && !allowInferDelim)
-            {
-                out.multiDelim = true;
-                out.nextPos    = pos;
-                return OR_OK;
-            }
+            // The configured delimiter is authoritative. A semicolon-delimited
+            // CSV may legitimately contain decimal commas, and a
+            // comma-delimited CSV may contain semicolons inside text fields.
+            // Treat only the selected delimiter as structural punctuation.
 
             if ((c == '\n' || c == '\r') && !inQuotes)
             {
@@ -252,7 +263,7 @@ void CSVDataFile::close()
     m_delim = 0;
 }
 //=============================================================================
-OpRes CSVDataFile::load()
+OpRes CSVDataFile::load(CSVLoadMode mode)
 {
     if (m_file.path().empty()) return OR_InvalidPath;
 
@@ -274,6 +285,14 @@ OpRes CSVDataFile::load()
     if (header.malformed || header.multiDelim || delim == 0 || header.fields.empty()) return OR_InvalidFile;
 
     m_columns = header.fields;
+    // A UTF-8 BOM is transport metadata, not part of the first column name.
+    // Accept files produced by spreadsheet applications without forcing every
+    // CSV consumer to special-case the first header.
+    if (!m_columns.empty() && m_columns.front().size() >= 3 &&
+        static_cast<unsigned char>(m_columns.front()[0]) == 0xEF &&
+        static_cast<unsigned char>(m_columns.front()[1]) == 0xBB &&
+        static_cast<unsigned char>(m_columns.front()[2]) == 0xBF)
+        m_columns.front().erase(0, 3);
     pos       = header.nextPos;
     m_delim   = delim;
 
@@ -288,8 +307,12 @@ OpRes CSVDataFile::load()
     for (auto&& field : firstRow.fields)
     {
         Opaque v(field);
-        auto t = v.type();
-        if (t == DT_Invalid) return OR_InvalidFile;
+        auto t = mode == CSVLM_Opaque ? DT_Invalid : v.type();
+        // Opaque deliberately reports arbitrary text as DT_Invalid because
+        // DataType has no string enumerator. Within CSVDataFile, retain that
+        // value as the column's text type instead of rejecting every CSV that
+        // contains names or labels. Subsequent rows must still have the same
+        // inferred category, and callers can retrieve text with Opaque::get().
         m_columnTypes.push_back(t);
     }
 
@@ -319,10 +342,10 @@ OpRes CSVDataFile::load()
         }
 
         bool valid = true;
-        for (size_t i = 0; i < row.fields.size(); ++i)
+        for (size_t i = 0; mode == CSVLM_Strict && i < row.fields.size(); ++i)
         {
             Opaque v(row.fields[i]);
-            if (v.type() != m_columnTypes[i])
+            if (!isTypeCompatible(v.type(), m_columnTypes[i]))
             {
                 valid = false;
                 break;
