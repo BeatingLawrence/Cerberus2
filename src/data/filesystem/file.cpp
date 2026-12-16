@@ -3,6 +3,7 @@
 #include <string.h>
 
 #include <cstdio>
+#include <limits>
 
 #include "../../cerberus.h"
 #include "../../core/cerberusutils.h"
@@ -35,6 +36,190 @@
 #define MAXIMUM_COPY_BLOCKSIZE 4096u  // 4k block size
 
 using namespace crb;
+
+// All payload, hash buckets, queue links and free slots are allocated up front.
+// Index-based intrusive lists avoid allocating nodes while filling the cache.
+struct File::ReadCache
+{
+    static constexpr size_t none = std::numeric_limits<size_t>::max();
+    struct Block
+    {
+        LSIZE offset = 0;
+        size_t length = 0;
+        size_t previous = none;
+        size_t next = none;
+        size_t hashNext = none;
+        bool valid = false;
+        bool protectedQueue = false;
+    };
+    struct Queue
+    {
+        size_t head = none;
+        size_t tail = none;
+        size_t size = 0;
+    };
+
+    std::vector<BYTE> data;
+    size_t blockSize;
+    std::vector<Block> blocks;
+    std::vector<size_t> buckets;
+    std::vector<size_t> freeSlots;
+    size_t freeCount = 0;
+    Queue probation;
+    Queue protectedBlocks;
+    LSIZE cursor = 0;
+    LSIZE fileSize = 0;
+    bool sizeKnown = false;
+    bool eof = false;
+    size_t lastSlot = none;
+
+    explicit ReadCache(size_t capacity)
+        : data(capacity, 0),
+          blockSize(std::min<size_t>(4096, capacity)),
+          blocks(capacity / blockSize),
+          buckets(blocks.size(), none),
+          freeSlots(blocks.size())
+    {
+        clear();
+    }
+
+    size_t bucket(LSIZE offset) const
+    {
+        // Mix block numbers so strided accesses do not all share one bucket.
+        uint64_t value = offset / blockSize;
+        value ^= value >> 30;
+        value *= UINT64_C(0xbf58476d1ce4e5b9);
+        value ^= value >> 27;
+        value *= UINT64_C(0x94d049bb133111eb);
+        value ^= value >> 31;
+        return static_cast<size_t>(value % buckets.size());
+    }
+
+    size_t find(LSIZE offset) const
+    {
+        for (size_t i = buckets[bucket(offset)]; i != none; i = blocks[i].hashNext)
+            if (blocks[i].offset == offset) return i;
+        return none;
+    }
+
+    void unlink(size_t i)
+    {
+        Block& block = blocks[i];
+        Queue& queue = block.protectedQueue ? protectedBlocks : probation;
+        if (block.previous != none) blocks[block.previous].next = block.next;
+        else queue.head = block.next;
+        if (block.next != none) blocks[block.next].previous = block.previous;
+        else queue.tail = block.previous;
+        --queue.size;
+    }
+
+    void append(size_t i, bool protect)
+    {
+        Block& block = blocks[i];
+        Queue& queue = protect ? protectedBlocks : probation;
+        block.protectedQueue = protect;
+        block.previous = queue.tail;
+        block.next = none;
+        if (queue.tail != none) blocks[queue.tail].next = i;
+        else queue.head = i;
+        queue.tail = i;
+        ++queue.size;
+    }
+
+    void touch(size_t i)
+    {
+        unlink(i);
+        append(i, true);
+        const size_t protectedLimit = blocks.size() - (blocks.size() + 3) / 4;
+        if (protectedBlocks.size > protectedLimit)
+        {
+            size_t oldest = protectedBlocks.head;
+            unlink(oldest);
+            append(oldest, false);
+        }
+    }
+
+    void discard(size_t i)
+    {
+        Block& block = blocks[i];
+        size_t* link = &buckets[bucket(block.offset)];
+        while (*link != i) link = &blocks[*link].hashNext;
+        *link = block.hashNext;
+        unlink(i);
+        block.valid = false;
+        freeSlots[freeCount++] = i;
+        if (lastSlot == i) lastSlot = none;
+    }
+
+    size_t acquire()
+    {
+        if (!freeCount)
+            discard(probation.head != none ? probation.head : protectedBlocks.head);
+        return freeSlots[--freeCount];
+    }
+
+    void admit(size_t i, LSIZE offset, size_t length)
+    {
+        Block& block = blocks[i];
+        block.offset = offset;
+        block.length = length;
+        block.valid = true;
+        size_t hash = bucket(offset);
+        block.hashNext = buckets[hash];
+        buckets[hash] = i;
+        append(i, false);
+    }
+
+    void invalidate(LSIZE start, LSIZE span)
+    {
+        if (!span) return;
+        const LSIZE last = start + std::min(span - 1, std::numeric_limits<LSIZE>::max() - start);
+        const LSIZE firstBlock = start - start % blockSize;
+        const LSIZE lastBlock = last - last % blockSize;
+        if ((lastBlock - firstBlock) / blockSize < blocks.size())
+        {
+            // Small writes normally touch one or two blocks: use the index
+            // instead of scanning the entire cache on every field update.
+            for (LSIZE offset = firstBlock;; offset += blockSize)
+            {
+                size_t slot = find(offset);
+                if (slot != none) discard(slot);
+                if (offset == lastBlock) break;
+            }
+            return;
+        }
+        for (size_t i = 0; i < blocks.size(); ++i)
+        {
+            const Block& block = blocks[i];
+            if (block.valid && (block.offset >= start ? block.offset - start < span
+                                                      : start - block.offset < blockSize))
+                discard(i);
+        }
+    }
+
+    void invalidateFrom(LSIZE start)
+    {
+        const LSIZE firstBlock = start - start % blockSize;
+        for (size_t i = 0; i < blocks.size(); ++i)
+            if (blocks[i].valid && blocks[i].offset >= firstBlock) discard(i);
+    }
+
+    void clear()
+    {
+        std::fill(buckets.begin(), buckets.end(), none);
+        for (size_t i = 0; i < blocks.size(); ++i)
+        {
+            blocks[i] = Block{};
+            freeSlots[i] = blocks.size() - i - 1;
+        }
+        freeCount = blocks.size();
+        probation = Queue{};
+        protectedBlocks = Queue{};
+        lastSlot = none;
+        sizeKnown = false;
+        eof = false;
+    }
+};
 
 #ifdef WINDOWS_SYSTEM
 namespace
@@ -346,7 +531,7 @@ OpResData<FileMetadata> crb::File::stat(const Path& path)
 
     struct stat stat_struct = {};
 
-    int ret = ::stat(path.c_str(), &stat_struct);
+    int ret = ::stat(pathStr.c_str(), &stat_struct);
 
     if (ret == -1) return {OR_Failure, "stat error", strerror(errno)};
 
@@ -391,7 +576,11 @@ File File::tmpFile(const Path& path, FileOpenMode openMode)
     std::string pstring(pth.toStr());
 
     // this will overwrite 'XXXXXX'
+#ifdef APPLE_SYSTEM
+    int newfd = ::mkstemp(pstring.data());
+#else
     int newfd = ::mkostemp(pstring.data(), openMode == FOM_ReadWriteAppend ? O_APPEND : 0);
+#endif
 
     if (newfd == -1) throw cSystemExc("mkstemp error: %s", strerror(errno));
 
@@ -416,7 +605,9 @@ OpRes File::_zeroCopy(File& src, File& dst, LSIZE len, bool eof)
         remaining = sz.value - pos.value;
     }
 
-    if (dst.m_openMode != FOM_ReadWriteAppend)
+    // Cached copies use the portable path, which respects logical cursors and
+    // routes destination modifications through write()'s invalidation.
+    if (!src.m_cache && !dst.m_cache && dst.m_openMode != FOM_ReadWriteAppend)
     {
         auto srcPos = src.getCursor();
         condret_str(srcPos, "getCursor() error");
@@ -461,7 +652,7 @@ OpRes File::_zeroCopy(File& src, File& dst, LSIZE len, bool eof)
     while (true)
     {
         auto r = src.readChunk(buf, blocksize);
-        if (r.res == OR_Failure) return r;
+        if (r.fail() && r.res != OR_EOF) return r;
 
         if (r.res == OR_EOF) break;
 
@@ -470,7 +661,7 @@ OpRes File::_zeroCopy(File& src, File& dst, LSIZE len, bool eof)
         if (eof) continue;
         if (!len) break;
 
-        len -= blocksize;
+        len -= buf.size();
         if (len < blocksize) blocksize = len;
 
         if (len == 0) break;
@@ -505,13 +696,15 @@ File::File(const File& other)
       m_file(nullptr),
       m_fd(-1)
 {
+    if (other.m_cache) m_cache = std::make_unique<ReadCache>(other.m_cache->data.size());
 }
 //=============================================================================
 File::File(File&& other)
     : m_path(other.m_path),
       m_openMode(other.m_openMode),
       m_file(other.m_file),
-      m_fd(other.m_fd)
+      m_fd(other.m_fd),
+      m_cache(std::move(other.m_cache))
 {
     other.m_fd   = -1;
     other.m_file = nullptr;
@@ -519,8 +712,12 @@ File::File(File&& other)
 //=============================================================================
 File& File::operator=(const File& other)
 {
-    m_path     = other.m_path;
-    m_openMode = other.m_openMode;
+    if (this == &other) return *this;
+    File copy(other);
+    close();
+    m_path = std::move(copy.m_path);
+    m_openMode = copy.m_openMode;
+    m_cache = std::move(copy.m_cache);
     return *this;
 }
 //=============================================================================
@@ -614,9 +811,24 @@ std::string File::getOpenModeString()
 //=============================================================================
 OpRes File::_seek(LSIZE pos) const
 {
+    if (pos > static_cast<LSIZE>(std::numeric_limits<int64_t>::max())) return OR_WrongArgument;
+    if (m_cache)
+    {
+        m_cache->cursor = pos;
+        m_cache->eof = false;
+        m_cache->lastSlot = ReadCache::none;
+        return OR_OK;
+    }
     if (fseeko(m_file, static_cast<int64_t>(pos), SEEK_SET) == -1)
         return {OR_Failure, CerberusUtils::strPrint("fseek fail: %s", strerror(errno))};
 
+    return OR_OK;
+}
+//=============================================================================
+OpRes File::_syncCursor() const
+{
+    if (m_cache && fseeko(m_file, static_cast<int64_t>(m_cache->cursor), SEEK_SET) == -1)
+        return {OR_Failure, strerror(errno)};
     return OR_OK;
 }
 //=============================================================================
@@ -630,7 +842,7 @@ OpRes File::_read(ByteBuffer& buf, LSIZE start, LSIZE span) const
     if (start >= sz.value) return {OR_WrongArgument, "start greater than file size"};
 
     // cap to EOF if span is too large or if span is zero
-    if (!span || ((start + span) > sz.value)) span = sz.value - start;
+    if (!span || span > sz.value - start) span = sz.value - start;
 
     condret(seek(start));
 
@@ -640,6 +852,18 @@ OpRes File::_read(ByteBuffer& buf, LSIZE start, LSIZE span) const
 OpRes File::_read_cursor(ByteBuffer& buf, LSIZE span) const
 {
     if (!isOpen()) return OR_BadConditions;
+    if (m_cache)
+    {
+        if (m_cache->eof) return OR_EOF;
+        auto sz = size();
+        condret(sz);
+        const LSIZE available = m_cache->cursor < sz.value ? sz.value - m_cache->cursor : 0;
+        buf.resize(std::min(span, available));
+        LSIZE count = 0;
+        auto result = _read_cached(buf.data(), span, count);
+        buf.resize(count);
+        return result;
+    }
     if (feof(m_file)) return OR_EOF;
 
     buf.resize(span);  // create room for at most span bytes
@@ -659,6 +883,83 @@ OpRes File::_read_cursor(ByteBuffer& buf, LSIZE span) const
             return OR_EOF;
     }
 
+    return OR_OK;
+}
+//=============================================================================
+OpRes File::_read_cached(void* data, LSIZE span, LSIZE& count) const
+{
+    count = 0;
+    ReadCache& cache = *m_cache;
+    if (cache.eof) return OR_EOF;
+    if (!span) return OR_OK;
+    auto sz = size();
+    condret(sz);
+    BYTE* output = static_cast<BYTE*>(data);
+
+    while (count < span && cache.cursor < cache.fileSize)
+    {
+        const LSIZE offset = cache.cursor - cache.cursor % cache.blockSize;
+        size_t slot = cache.find(offset);
+        if (slot != ReadCache::none)
+        {
+            // Continuing through the same block is one access, not repeated use.
+            if (cache.lastSlot != slot) cache.touch(slot);
+        }
+        else
+        {
+            slot = cache.acquire();
+            BYTE* target = cache.data.data() + slot * cache.blockSize;
+            size_t loaded = 0;
+            int error = 0;
+#ifdef WINDOWS_SYSTEM
+            const auto savedOffset = ::_telli64(m_fd);
+            if (savedOffset < 0 || ::_lseeki64(m_fd, static_cast<int64_t>(offset), SEEK_SET) < 0)
+                error = errno;
+#endif
+            while (!error && loaded < cache.blockSize)
+            {
+#ifdef WINDOWS_SYSTEM
+                const auto result = ::_read(m_fd, target + loaded,
+                                             static_cast<unsigned int>(cache.blockSize - loaded));
+#else
+                const auto result = ::pread(m_fd, target + loaded, cache.blockSize - loaded,
+                                             static_cast<off_t>(offset + loaded));
+#endif
+                if (result < 0)
+                {
+                    if (errno == EINTR) continue;
+                    error = errno;
+                    break;
+                }
+                if (result == 0) break;
+                loaded += static_cast<size_t>(result);
+            }
+#ifdef WINDOWS_SYSTEM
+            if (savedOffset >= 0 && ::_lseeki64(m_fd, savedOffset, SEEK_SET) < 0 && !error) error = errno;
+#endif
+            if (error)
+            {
+                cache.freeSlots[cache.freeCount++] = slot;
+                return {OR_Failure, strerror(error)};
+            }
+            cache.admit(slot, offset, loaded);
+            if (loaded < cache.blockSize) cache.fileSize = offset + loaded;
+        }
+        cache.lastSlot = slot;
+        const size_t within = static_cast<size_t>(cache.cursor - offset);
+        if (within >= cache.blocks[slot].length) break;
+        const size_t length = static_cast<size_t>(std::min<LSIZE>(
+            span - count, cache.blocks[slot].length - within));
+        memcpy(output + count, cache.data.data() + slot * cache.blockSize + within, length);
+        cache.cursor += length;
+        count += length;
+    }
+
+    if (count < span)
+    {
+        cache.eof = true;
+        return count ? OpRes(OR_OK).addOptional(OR_EOF) : OpRes(OR_EOF);
+    }
     return OR_OK;
 }
 //=============================================================================
@@ -690,6 +991,7 @@ bool File::isOpen() const { return m_file != NULL; }
 //=============================================================================
 OpRes File::open()
 {
+    if (isOpen()) return OR_BadConditions;
     if (m_path.empty()) return OR_InvalidPath;
 
     m_file = fopen(m_path.toStr().c_str(), getOpenModeString().c_str());
@@ -700,11 +1002,22 @@ OpRes File::open()
 
     if (m_fd == -1) throw cSystemExc("stream is not associated with a file");
 
+    if (m_cache)
+    {
+        m_cache->clear();
+        m_cache->cursor = 0;
+    }
+
     return OR_OK;
 }
 //=============================================================================
 void File::close()
 {
+    if (m_cache)
+    {
+        m_cache->clear();
+        m_cache->cursor = 0;
+    }
     if (!isOpen()) return;
 
     if (fclose(m_file) != 0) logError("fclose error: %s", strerror(errno));
@@ -719,6 +1032,33 @@ OpRes File::reopen()
     return File::open();
 }
 //=============================================================================
+OpRes File::enableCache(LSIZE cacheSize)
+{
+    if (!cacheSize || cacheSize > std::numeric_limits<size_t>::max()) return OR_WrongArgument;
+    auto cache = std::make_unique<ReadCache>(static_cast<size_t>(cacheSize));
+    if (isOpen())
+    {
+        auto cursor = getCursor();
+        condret(cursor);
+        cache->cursor = cursor.value;
+        cache->eof = m_cache ? m_cache->eof : feof(m_file) != 0;
+    }
+    m_cache = std::move(cache);
+    return OR_OK;
+}
+//=============================================================================
+void File::clearCache()
+{
+    if (m_cache) m_cache->clear();
+}
+//=============================================================================
+OpRes File::disableCache()
+{
+    if (m_cache && isOpen()) condret(_syncCursor());
+    m_cache.reset();
+    return OR_OK;
+}
+//=============================================================================
 OpRes File::remove()
 {
     if (isOpen()) close();
@@ -728,48 +1068,70 @@ OpRes File::remove()
 //=============================================================================
 OpRes File::erase(LSIZE start, LSIZE span)
 {
-    if (!isOpen()) return OR_BadConditions;
-
+    return _replaceSpan(start, span, ByteBuffer());
+}
+//=============================================================================
+OpRes File::_replaceSpan(LSIZE start, LSIZE span, const ByteBuffer& bytes)
+{
+    if (!isOpen() || !canWrite()) return OR_BadConditions;
     auto sz = size();
-    condret_str(sz, "size() in erase");
+    condret(sz);
     if (start > sz.value) return OR_WrongArgument;
-    if (start + span > sz.value) span = sz.value - start;  // clamp to EOF
+    span = std::min(span, sz.value - start);
+    if (!span && bytes.isEmpty()) return OR_OK;
+    if (bytes.size() > static_cast<LSIZE>(std::numeric_limits<int64_t>::max()) - (sz.value - span))
+        return OR_WrongArgument;
 
-    // create temp file in same directory when possible
-    std::string dirStr = m_path.toStr();
-#ifdef WINDOWS_SYSTEM
-    auto slash = dirStr.find_last_of("/\\");
-#else
-    auto slash = dirStr.find_last_of('/');
-#endif
-    Path tempDir;
-    if (slash != std::string::npos && slash > 0)
-        tempDir = Path(dirStr.substr(0, slash));
-    File tmp = File::tmpFile(tempDir, FOM_ReadWriteTrunc);
-
-    // copy head
-    if (start > 0)
+    condret(_syncCursor());
+    // Suspend the cache during the temporary copy. Scanning the original file
+    // must not evict the cached prefix that remains valid after this edit.
+    struct RestoreCache
     {
-        condret(seek(0));
-        condret(File::zeroCopy(*this, tmp, start));
-    }
+        File& file;
+        std::unique_ptr<ReadCache> cache;
+        ~RestoreCache()
+        {
+            if (cache)
+            {
+                const auto cursor = file.isOpen() ? ftello(file.m_file) : -1;
+                if (cursor < 0) cache->clear();
+                cache->cursor = cursor < 0 ? 0 : static_cast<LSIZE>(cursor);
+                cache->sizeKnown = false;
+                cache->eof = false;
+                cache->lastSlot = ReadCache::none;
+                file.m_cache = std::move(cache);
+            }
+        }
+    } restore{*this, std::move(m_cache)};
 
-    // copy tail
-    LSIZE tailStart = start + span;
+    auto tmp = tmpFile(directory(), FOM_ReadWrite);
+    struct RemoveTemporary
+    {
+        File& file;
+        ~RemoveTemporary() { file.remove(); }
+    } cleanup{tmp};
+
+    condret(seek(0));
+    condret(zeroCopy(*this, tmp, start));
+    condret(tmp.write(bytes));
+    const LSIZE tailStart = start + span;
     if (tailStart < sz.value)
     {
         condret(seek(tailStart));
-        condret(File::zeroCopy(*this, tmp, sz.value - tailStart));
+        condret(zeroCopy(*this, tmp, sz.value - tailStart));
     }
 
     tmp.close();
+    if (restore.cache) restore.cache->invalidateFrom(start);
     close();
+    condret(File::move(tmp.path(), m_path));
 
-    auto mv = File::move(tmp.path(), m_path);
-    condret_str(mv, "move temp in erase");
-
-    // reopen with previous open mode
-    return open();
+    // Reopening an edited file must not apply the original truncation flag.
+    const FileOpenMode originalMode = m_openMode;
+    if (m_openMode == FOM_ReadWriteTrunc) m_openMode = FOM_ReadWrite;
+    auto result = open();
+    m_openMode = originalMode;
+    return result;
 }
 //=============================================================================
 OpRes File::move(const Path& newPath)
@@ -809,6 +1171,23 @@ SizeOpRes File::size() const
         return st.value.size;
     }
 
+    if (m_cache)
+    {
+        if (!m_cache->sizeKnown)
+        {
+#ifdef WINDOWS_SYSTEM
+            struct _stat64 metadata{};
+            if (::_fstat64(m_fd, &metadata) != 0) return {OR_Failure, strerror(errno)};
+#else
+            struct ::stat metadata{};
+            if (::fstat(m_fd, &metadata) != 0) return {OR_Failure, strerror(errno)};
+#endif
+            m_cache->fileSize = static_cast<LSIZE>(metadata.st_size);
+            m_cache->sizeKnown = true;
+        }
+        return m_cache->fileSize;
+    }
+
     auto backup = getCursor();
     condret_str(backup, "getCursor() error 1 in size()");
     condret(seekToEOF());
@@ -822,18 +1201,52 @@ OpRes File::write(const ByteBuffer& bytes)
 {
     if (!isOpen()) return OR_BadConditions;
 
+    condret(_syncCursor());
+    LSIZE start = 0;
+    if (m_cache)
+    {
+        auto end = size();
+        condret(end);
+        start = m_openMode == FOM_ReadWriteAppend ? end.value : m_cache->cursor;
+        // Invalidate before I/O: a failed write may still modify a prefix.
+        m_cache->invalidate(start, bytes.size());
+        // A sparse extension also grows a previously cached partial EOF block,
+        // even when the actual write starts in a later block.
+        if (!bytes.isEmpty() && start > end.value)
+            m_cache->invalidate(end.value, start - end.value);
+        m_cache->eof = false;
+    }
+
     clearerr(m_file);
     const size_t expected = (size_t)bytes.size();
     const size_t written = fwrite(bytes.data(), 1, expected, m_file);
+    const int writeError = errno;
+    // In append mode ftello() may still describe the pre-flush position while
+    // data is buffered. Capture the cursor after the actual append completes.
+    const int flushResult = written == expected ? fflush(m_file) : 0;
+    const int flushError = errno;
+    int cursorError = 0;
+    if (m_cache)
+    {
+        auto cursor = ftello(m_file);
+        if (cursor >= 0) m_cache->cursor = static_cast<LSIZE>(cursor);
+        else
+        {
+            m_cache->cursor = start + written;
+            cursorError = errno;
+        }
+        m_cache->sizeKnown = false;
+    }
     if (written != expected)
     {
-        const int err = errno;
         return {OR_SystemFailure,
                 CerberusUtils::strPrint("fwrite failed (%zu/%zu): %s",
-                                       written, expected, strerror(err))};
+                                       written, expected, strerror(writeError))};
     }
 
-    fflush(m_file);
+    if (flushResult != 0)
+        return {OR_SystemFailure, CerberusUtils::strPrint("fflush failed: %s", strerror(flushError))};
+    if (cursorError) return {OR_SystemFailure, strerror(cursorError)};
 
     return OR_OK;
 }
@@ -846,62 +1259,30 @@ OpRes File::writeLine(const std::string& line)
 OpRes File::writeExpand(const ByteBuffer& bytes)
 {
     if (!isOpen()) return OR_BadConditions;
+    if (m_openMode == FOM_ReadWriteAppend) return write(bytes);
+    if (bytes.isEmpty()) return OR_OK;
 
-    FileOpenMode fombackup = m_openMode;
-    LSIZE cursorbackup     = getCursor().expect().value;
-
-    if (m_openMode != FOM_ReadWriteAppend)
+    auto end = size();
+    condret(end);
+    File append(m_path, FOM_ReadWriteAppend);
+    condret(append.open());
+    if (m_cache)
     {
-        // reopen for appending
-        close();
-
-        setOpenMode(FOM_ReadWriteAppend);
-        condret(open());
-
-        write(bytes);
-        close();
-
-        setOpenMode(fombackup);
-        condret(open());
-        condret(seek(cursorbackup));
-        return OR_OK;
+        m_cache->invalidate(end.value, bytes.size());
+        m_cache->sizeKnown = false;
+        m_cache->eof = false;
     }
-
-    write(bytes);
-    return OR_OK;
+    // A separate append handle preserves the original mode, cursor and cached
+    // prefix, including when this instance was opened with truncation enabled.
+    return append.write(bytes);
 }
 //=============================================================================
 OpRes File::insert(const ByteBuffer& bytes)
 {
     if (!isOpen()) return OR_BadConditions;
-
-    auto dir = directory();
-    auto tmp = tmpFile(dir, FOM_ReadWriteAppend);  // the file will be enlarged
-
-    LSIZE inspoint = getCursor().expect().value;
-
-    resetCursor();  // now position is 0
-
-    condret(zeroCopy(*this, tmp, inspoint));  // copy inspoint bytes
-    condret(tmp.write(bytes));                // add the buffer
-    condret(zeroCopy(*this, tmp));            // copy remaining bytes
-
-    // overwrite this file with the temporary one
-#ifdef WINDOWS_SYSTEM
-    Path tmpPath = tmp.completePath();
-    Path dstPath = completePath();
-    tmp.close();
-    close();
-    condret(File::move(tmpPath, dstPath));
-
-    condret(open());
-#else
-    condret(File::move(tmp.completePath(), completePath()));
-
-    condret(reopen());
-#endif
-
-    return OR_OK;
+    auto cursor = getCursor();
+    condret(cursor);
+    return _replaceSpan(cursor.value, 0, bytes);
 }
 //=============================================================================
 OpRes File::read(ByteBuffer& buf, LSIZE start) const { return _read(buf, start); }
@@ -933,7 +1314,7 @@ SizeOpRes File::search(const ByteBuffer& sequence) const
 {
     if (sequence.isEmpty()) return OR_WrongArgument;
     if (!isOpen()) return OR_BadConditions;
-    if (feof(m_file)) return OR_EOF;
+    if (m_cache ? m_cache->eof : feof(m_file) != 0) return OR_EOF;
 
     clearerr(m_file);
     char c          = 0;
@@ -943,10 +1324,19 @@ SizeOpRes File::search(const ByteBuffer& sequence) const
 
     while (true)
     {
-        fread(&c, 1, 1, m_file);
-
-        if (ferror(m_file)) return OR_Failure;
-        if (feof(m_file)) return OR_NotFound;
+        if (m_cache)
+        {
+            LSIZE count = 0;
+            auto result = _read_cached(&c, 1, count);
+            if (result.res == OR_EOF) return OR_NotFound;
+            condret(result);
+        }
+        else
+        {
+            fread(&c, 1, 1, m_file);
+            if (ferror(m_file)) return OR_Failure;
+            if (feof(m_file)) return OR_NotFound;
+        }
 
         if (c == sequence[seqindex])
         {
@@ -964,6 +1354,28 @@ SizeOpRes File::search(const ByteBuffer& sequence) const
 StringOpRes File::readLine() const
 {
     if (!isOpen()) return OR_BadConditions;
+    if (m_cache)
+    {
+        std::string line;
+        while (true)
+        {
+            char byte = 0;
+            LSIZE count = 0;
+            auto result = _read_cached(&byte, 1, count);
+            if (result.res == OR_EOF)
+            {
+                if (line.empty()) return OR_EOF;
+                break;
+            }
+            condret(result);
+            if (byte == '\n') break;
+            line += byte;
+        }
+        if (line.ends_with('\r')) line.pop_back();
+        if (m_cache->cursor == m_cache->fileSize)
+            return StringOpRes(line).addOptional(OR_EOF);
+        return line;
+    }
     if (feof(m_file)) return OR_EOF;
 
     clearerr(m_file);
@@ -1016,6 +1428,20 @@ OpRes File::seekOffset(OFFSET pos) const
 {
     if (!isOpen()) return OR_BadConditions;
 
+    if (m_cache)
+    {
+        const LSIZE cursor = m_cache->cursor;
+        const LSIZE magnitude = pos < 0 ? static_cast<LSIZE>(-(pos + 1)) + 1 : static_cast<LSIZE>(pos);
+        if (pos < 0)
+        {
+            if (magnitude > cursor) return OR_WrongArgument;
+            return _seek(cursor - magnitude);
+        }
+        if (magnitude > static_cast<LSIZE>(std::numeric_limits<int64_t>::max()) - cursor)
+            return OR_WrongArgument;
+        return _seek(cursor + magnitude);
+    }
+
     clearerr(m_file);
 
     if (fseeko(m_file, static_cast<int64_t>(pos), SEEK_CUR) == -1) return {OR_Failure, strerror(errno)};
@@ -1027,6 +1453,13 @@ OpRes File::seekToEOF() const
 {
     if (!isOpen()) return OR_BadConditions;
 
+    if (m_cache)
+    {
+        auto end = size();
+        condret(end);
+        return _seek(end.value);
+    }
+
     clearerr(m_file);
 
     if (fseeko(m_file, static_cast<int64_t>(0), SEEK_END) == -1) return {OR_Failure, strerror(errno)};
@@ -1034,11 +1467,17 @@ OpRes File::seekToEOF() const
     return OR_OK;
 }
 //=============================================================================
-void File::resetCursor() const { ::rewind(m_file); }
+void File::resetCursor() const
+{
+    if (!isOpen()) return;
+    if (m_cache) _seek(0);
+    else ::rewind(m_file);
+}
 //=============================================================================
 SizeOpRes File::getCursor() const
 {
     if (!isOpen()) return OR_BadConditions;
+    if (m_cache) return m_cache->cursor;
 
     auto pos = ftello(m_file);
     if (pos == static_cast<decltype(pos)>(-1)) return {OR_Failure, strerror(errno)};

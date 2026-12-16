@@ -4,7 +4,7 @@
 #include <atomic>
 #include <chrono>
 
-#if !defined(WINDOWS_SYSTEM) && !defined(_WIN32) && !defined(WIN32)
+#if defined(LINUX_SYSTEM)
 #include <signal.h>
 #include <time.h>
 #endif
@@ -24,7 +24,7 @@ namespace crb
 
             static void defaultTimeoutCallback(void* ctx);
 
-#if !defined(WINDOWS_SYSTEM) && !defined(_WIN32) && !defined(WIN32)
+#if defined(LINUX_SYSTEM)
             static void mainCallback(sigval val);
 #endif
 
@@ -32,7 +32,7 @@ namespace crb
 
             std::atomic_bool m_running;
 
-#if !defined(WINDOWS_SYSTEM) && !defined(_WIN32) && !defined(WIN32)
+#if defined(LINUX_SYSTEM)
             timer_t m_timerId;
 #endif
 
@@ -43,7 +43,7 @@ namespace crb
             TimeFrame m_time;
 
             uint64_t m_periodNs;
-#if defined(WINDOWS_SYSTEM) || defined(_WIN32) || defined(WIN32)
+#if !defined(LINUX_SYSTEM)
             std::chrono::steady_clock::time_point m_nextDeadline;
 #else
             timespec m_nextDeadline;

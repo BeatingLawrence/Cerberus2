@@ -3,6 +3,10 @@
 
 #include "../thread/thread.h"
 
+#ifdef APPLE_SYSTEM
+#include <signal.h>
+#endif
+
 namespace crb
 {
     namespace core
@@ -19,7 +23,7 @@ namespace crb
         {
            public:
             SignalHandler();
-            ~SignalHandler() override = default;
+            ~SignalHandler() override;
 
            private:
             int tick() override;
@@ -27,6 +31,15 @@ namespace crb
 
 #if !defined(WINDOWS_SYSTEM) && !defined(_WIN32) && !defined(WIN32)
             sigset_t m_signalSet{};
+#endif
+#ifdef APPLE_SYSTEM
+            void warmUp() override;
+            void restoreSignalActions();
+
+            int m_kqueue = -1;
+            sigset_t m_initialSignals{};
+            sigset_t m_installedActions{};
+            struct sigaction m_previousActions[NSIG]{};
 #endif
         };
     }  // namespace core

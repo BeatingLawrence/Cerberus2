@@ -27,6 +27,9 @@ namespace crb
 
         int m_fd;
 
+        struct ReadCache;
+        std::unique_ptr<ReadCache> m_cache;
+
         std::string getOpenModeString();
 
         OpRes _seek(LSIZE pos) const;
@@ -34,6 +37,12 @@ namespace crb
         OpRes _read(ByteBuffer& buf, LSIZE start, LSIZE span = 0) const;
 
         OpRes _read_cursor(ByteBuffer& buf, LSIZE span) const;
+
+        OpRes _read_cached(void* data, LSIZE span, LSIZE& count) const;
+
+        OpRes _syncCursor() const;
+
+        OpRes _replaceSpan(LSIZE start, LSIZE span, const ByteBuffer& bytes);
 
         static OpRes _zeroCopy(File& src, File& dst, LSIZE len, bool eof);
 
@@ -86,8 +95,8 @@ namespace crb
                                             FileOpenMode openMode = FOM_ReadWrite);
 
         // Copy from src file to dst file using their current cursor positions.
-        // Linux uses copy_file_range() with a user-space fallback. Windows and
-        // MACOSX currently use the portable user-space fallback.
+        // Linux uses copy_file_range() for uncached files with a user-space
+        // fallback. Cached files, Windows and MACOSX use the portable fallback.
         CERBERUS_EXPORT static OpRes zeroCopy(File& src, File& dst, LSIZE len);
         CERBERUS_EXPORT static OpRes zeroCopy(File& src, File& dst);
 
@@ -142,6 +151,26 @@ namespace crb
         // Close the current file and reopen it
         CERBERUS_EXPORT OpRes reopen();
 
+        // Enable the per-instance read cache, allocating its entire data buffer and
+        // index immediately. The default capacity is 1 MiB; zero is invalid.
+        // Blocks are at most 4 KiB; capacity below 4 KiB uses one smaller block.
+        // A trailing fraction of a block is allocated but unused. Index metadata
+        // is allocated in addition to cacheSize. Copying File copies configuration
+        // into an empty cache; moving File transfers its cached data and cursor.
+        // First reads enter a probationary queue; reused blocks enter a protected
+        // LRU queue (up to 75% of the slots). Sequential scans do not promote blocks.
+        // Allocation failure throws; an existing cache is retained on failure.
+        // External changes are not detected automatically: call clearCache() after
+        // in-place changes, or reopen() if the file at the path was replaced.
+        // Like other File operations, cache operations require external thread synchronization.
+        CERBERUS_EXPORT OpRes enableCache(LSIZE cacheSize = 1024 * 1024);
+
+        // Invalidate all cached data, retaining the preallocated memory and cursor.
+        CERBERUS_EXPORT void clearCache();
+
+        // Release the cache memory, preserving the current cursor.
+        CERBERUS_EXPORT OpRes disableCache();
+
         // Close the file if open, and remove it from filesystem
         CERBERUS_EXPORT OpRes remove();
 
@@ -158,9 +187,8 @@ namespace crb
         CERBERUS_EXPORT OpRes writeLine(const std::string& line = "");
 
         // Write the buffer at the end of the file, effectively increasing its size.
-        // This method temporary closes and reopen the file with append flag if that
-        // was not present while opening. After that, it reopens the file again with the
-        // previous open mode.
+        // Unless already opened for append, uses a separate append handle and
+        // preserves this instance's open mode, cursor and unaffected cached blocks.
         CERBERUS_EXPORT OpRes writeExpand(const ByteBuffer& bytes);
 
         // Insert the given buffer at the cursor position, increasing the file size.

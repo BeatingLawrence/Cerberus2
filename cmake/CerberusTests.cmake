@@ -1,5 +1,11 @@
 include(FetchContent)
 
+# Enable CTest in directory scope so CTestTestfile.cmake is generated.
+if(GOOGLETEST)
+  include(CTest)
+  enable_testing()
+endif()
+
 function(cerberus_add_tests library_target)
   if(NOT GOOGLETEST)
     return()
@@ -19,13 +25,12 @@ function(cerberus_add_tests library_target)
 
   FetchContent_MakeAvailable(googletest)
 
-  include(CTest)
-  enable_testing()
-
   file(GLOB_RECURSE test_sources CONFIGURE_DEPENDS
     "${CMAKE_CURRENT_SOURCE_DIR}/test/*.cpp"
     "${CMAKE_CURRENT_SOURCE_DIR}/test/*.h"
   )
+  # Standalone probes have their own main and run in isolated processes.
+  list(FILTER test_sources EXCLUDE REGEX "/support/")
 
   add_executable(cerberus-test ${test_sources})
   target_link_libraries(cerberus-test PRIVATE ${library_target} gtest_main)
@@ -39,4 +44,16 @@ function(cerberus_add_tests library_target)
 
   include(GoogleTest)
   gtest_discover_tests(cerberus-test DISCOVERY_MODE PRE_TEST)
+
+  if(APPLE)
+    add_executable(cerberus-macos-signal-test
+      "${CMAKE_CURRENT_SOURCE_DIR}/test/support/macossignaltest.cpp"
+    )
+    target_link_libraries(cerberus-macos-signal-test PRIVATE ${library_target})
+    target_include_directories(cerberus-macos-signal-test PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/src")
+    foreach(probe signals early idle children lifecycle)
+      add_test(NAME "macosSignalTest.${probe}" COMMAND cerberus-macos-signal-test "${probe}")
+      set_tests_properties("macosSignalTest.${probe}" PROPERTIES TIMEOUT 5)
+    endforeach()
+  endif()
 endfunction()

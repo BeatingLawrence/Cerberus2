@@ -134,3 +134,26 @@ Do not use the MinGW OpenSSL package for MSVC builds.
 #### Gtest
 Gtest library will be automatically fetched from internet, compiled and linked if not present in the system.
 This will only happen if GOOGLETEST CMake option is set
+
+#### File cache benchmark
+Build `cerberus-test` in Release with `GOOGLETEST=ON`, then run:
+
+```
+./cerberus-test --gtest_also_run_disabled_tests --gtest_filter=FileCacheBenchmark.*
+```
+
+The opt-in benchmark writes a 4 MiB file and compares caching off/on for small
+and large sequential reads, uniform random reads, and random reads with a hot
+working set. After each write it performs exactly ten read passes on the same
+open file, without clearing the cache between reads. Each sequential pass scans
+the entire file. Input/seeds are fixed, with cache capacities of 1 MiB and 4 MiB.
+It records every read time and reports the arithmetic mean of all ten reads,
+including the first, plus the mean of reads 2-10 and the cached running mean.
+Allocation and write times are reported separately and excluded from read means.
+The report also includes total time, effective payload throughput and mean-read
+speedup. Results are timing measurements, without an assumption of monotonic
+improvement; a file larger than the cache can evict blocks between passes.
+The same report is included in GoogleTest XML output when `--gtest_output=xml`
+is enabled. Timing does not determine test success; read lengths and checksums do.
+The OS page cache remains active and is warm after writing; writes use `fflush`
+without `fsync`. These results compare the `File` read cache, not raw disk speed.

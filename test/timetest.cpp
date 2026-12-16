@@ -4,7 +4,34 @@
 #include <time/timeframe.h>
 #include <time/timer.h>
 
+#include <chrono>
+#include <thread>
+
 using namespace crb;
+
+TEST(sysTimerTest, deadlineWaitsForConfiguredPeriod)
+{
+    time::SysTimer timer(TimeFrame(10, TimeFrame::U_MilliSecond));
+    const auto before = std::chrono::steady_clock::now();
+    timer.startDeadline();
+    timer.waitDeadline();
+    EXPECT_GE(std::chrono::steady_clock::now() - before, std::chrono::milliseconds(10));
+    EXPECT_FALSE(timer.isFailed());
+}
+
+TEST(sysTimerTest, detectsOverrunAndAcceptsZeroPeriod)
+{
+    time::SysTimer timer(TimeFrame(5, TimeFrame::U_MilliSecond));
+    timer.startDeadline();
+    std::this_thread::sleep_for(std::chrono::milliseconds(15));
+    EXPECT_TRUE(timer.waitDeadline());
+    EXPECT_TRUE(timer.isOverrun());
+    timer.setTime(TimeFrame());
+    timer.startDeadline();
+    EXPECT_FALSE(timer.waitDeadline());
+    EXPECT_FALSE(timer.isOverrun());
+    EXPECT_FALSE(timer.isFailed());
+}
 
 TEST(timeFrameTest, creation)
 {
