@@ -409,46 +409,40 @@ OpRes Recipient::broadcast(msg_ptr& message, HASH32 channel_out)
 {
     if (!message) return OR_Failure;
 
-    MutexLocker loc(m_mutex);
-    RecipientChannel* c = _channel_nomutex(channel_out);
-    if (!c || c->recipients.empty()) return OR_NotFound;
+    using TargetRef = std::pair<Recipient*, HASH32>;
+    std::vector<TargetRef> selected;
 
-    std::vector<RecipientTarget*> selected;
-    selected.reserve(c->recipients.size());
-    for (auto& target : c->recipients)
     {
-        if (!target.recipient) continue;
+        MutexLocker loc(m_mutex);
+        RecipientChannel* c = _channel_nomutex(channel_out);
+        if (!c || c->recipients.empty()) return OR_NotFound;
 
-        const uint32_t decimation = target.decimation == 0u ? 1u : target.decimation;
-        const bool notify = target.decimationCounter == 0u;
-        target.decimationCounter = (target.decimationCounter + 1u) % decimation;
-        if (notify) selected.push_back(&target);
-    }
-    if (selected.empty()) return OR_OK;
-
-    RecipientTarget* last = nullptr;
-    for (auto it = selected.rbegin(); it != selected.rend(); ++it)
-    {
-        if ((*it)->recipient)
+        selected.reserve(c->recipients.size());
+        for (auto& target : c->recipients)
         {
-            last = *it;
-            break;
+            if (!target.recipient) continue;
+
+            const uint32_t decimation = target.decimation == 0u ? 1u : target.decimation;
+            const bool notify = target.decimationCounter == 0u;
+            target.decimationCounter = (target.decimationCounter + 1u) % decimation;
+            if (notify) selected.emplace_back(target.recipient, target.channel_in);
         }
     }
 
-    if (!last) return OR_NotFound;
+    if (selected.empty()) return OR_OK;
 
-    std::vector<RecipientTarget*> reserved;
+    const TargetRef last = selected.back();
+
+    std::vector<TargetRef> reserved;
     reserved.reserve(selected.size());
 
-    for (auto* target : selected)
+    for (const auto& target : selected)
     {
-        if (!target->recipient) continue;
-        if (!target->recipient->reserve(message, target->channel_in))
+        if (!target.first->reserve(message, target.second))
         {
-            for (auto* entry : reserved)
+            for (const auto& entry : reserved)
             {
-                entry->recipient->reserve_revert(message, entry->channel_in);
+                entry.first->reserve_revert(message, entry.second);
             }
             return OR_Failure;
         }
@@ -456,14 +450,14 @@ OpRes Recipient::broadcast(msg_ptr& message, HASH32 channel_out)
     }
 
     OpRes res = OR_OK;
-    for (auto* target : selected)
+    for (const auto& target : selected)
     {
-        if (!target->recipient || target == last) continue;
-        OpRes r = target->recipient->send_deep(message, target->channel_in);
+        if (target == last) continue;
+        OpRes r = target.first->send_deep(message, target.second);
         if (r.fail()) res = OR_Failure;
     }
 
-    OpRes r = last->recipient->send(message, last->channel_in);
+    OpRes r = last.first->send(message, last.second);
     if (r.fail()) res = OR_Failure;
 
     return res;
@@ -473,34 +467,38 @@ OpRes Recipient::broadcast_deep(msg_ptr& message, HASH32 channel_out)
 {
     if (!message) return OR_Failure;
 
-    MutexLocker loc(m_mutex);
-    RecipientChannel* c = _channel_nomutex(channel_out);
-    if (!c || c->recipients.empty()) return OR_NotFound;
+    using TargetRef = std::pair<Recipient*, HASH32>;
+    std::vector<TargetRef> selected;
 
-    std::vector<RecipientTarget*> selected;
-    selected.reserve(c->recipients.size());
-    for (auto& target : c->recipients)
     {
-        if (!target.recipient) continue;
+        MutexLocker loc(m_mutex);
+        RecipientChannel* c = _channel_nomutex(channel_out);
+        if (!c || c->recipients.empty()) return OR_NotFound;
 
-        const uint32_t decimation = target.decimation == 0u ? 1u : target.decimation;
-        const bool notify = target.decimationCounter == 0u;
-        target.decimationCounter = (target.decimationCounter + 1u) % decimation;
-        if (notify) selected.push_back(&target);
+        selected.reserve(c->recipients.size());
+        for (auto& target : c->recipients)
+        {
+            if (!target.recipient) continue;
+
+            const uint32_t decimation = target.decimation == 0u ? 1u : target.decimation;
+            const bool notify = target.decimationCounter == 0u;
+            target.decimationCounter = (target.decimationCounter + 1u) % decimation;
+            if (notify) selected.emplace_back(target.recipient, target.channel_in);
+        }
     }
+
     if (selected.empty()) return OR_OK;
 
-    std::vector<RecipientTarget*> reserved;
+    std::vector<TargetRef> reserved;
     reserved.reserve(selected.size());
 
-    for (auto* target : selected)
+    for (const auto& target : selected)
     {
-        if (!target->recipient) continue;
-        if (!target->recipient->reserve(message, target->channel_in))
+        if (!target.first->reserve(message, target.second))
         {
-            for (auto* entry : reserved)
+            for (const auto& entry : reserved)
             {
-                entry->recipient->reserve_revert(message, entry->channel_in);
+                entry.first->reserve_revert(message, entry.second);
             }
             return OR_Failure;
         }
@@ -508,10 +506,9 @@ OpRes Recipient::broadcast_deep(msg_ptr& message, HASH32 channel_out)
     }
 
     OpRes res = OR_OK;
-    for (auto* target : selected)
+    for (const auto& target : selected)
     {
-        if (!target->recipient) continue;
-        OpRes r = target->recipient->send_deep(message, target->channel_in);
+        OpRes r = target.first->send_deep(message, target.second);
         if (r.fail()) res = OR_Failure;
     }
 
@@ -522,42 +519,36 @@ OpRes Recipient::broadcast_priority(msg_ptr& message, HASH32 channel_out)
 {
     if (!message) return OR_Failure;
 
-    MutexLocker loc(m_mutex);
-    RecipientChannel* c = _channel_nomutex(channel_out);
-    if (!c || c->recipients.empty()) return OR_NotFound;
+    using TargetRef = std::pair<Recipient*, HASH32>;
+    std::vector<TargetRef> selected;
 
-    std::vector<RecipientTarget*> selected;
-    selected.reserve(c->recipients.size());
-    for (auto& target : c->recipients)
     {
-        if (!target.recipient) continue;
-        selected.push_back(&target);
-    }
-    if (selected.empty()) return OR_OK;
+        MutexLocker loc(m_mutex);
+        RecipientChannel* c = _channel_nomutex(channel_out);
+        if (!c || c->recipients.empty()) return OR_NotFound;
 
-    RecipientTarget* last = nullptr;
-    for (auto it = selected.rbegin(); it != selected.rend(); ++it)
-    {
-        if ((*it)->recipient)
+        selected.reserve(c->recipients.size());
+        for (auto& target : c->recipients)
         {
-            last = *it;
-            break;
+            if (!target.recipient) continue;
+            selected.emplace_back(target.recipient, target.channel_in);
         }
     }
 
-    if (!last) return OR_NotFound;
+    if (selected.empty()) return OR_OK;
 
-    std::vector<RecipientTarget*> reserved;
+    const TargetRef last = selected.back();
+
+    std::vector<TargetRef> reserved;
     reserved.reserve(selected.size());
 
-    for (auto* target : selected)
+    for (const auto& target : selected)
     {
-        if (!target->recipient) continue;
-        if (!target->recipient->reserve(message, target->channel_in))
+        if (!target.first->reserve(message, target.second))
         {
-            for (auto* entry : reserved)
+            for (const auto& entry : reserved)
             {
-                entry->recipient->reserve_revert(message, entry->channel_in);
+                entry.first->reserve_revert(message, entry.second);
             }
             return OR_Failure;
         }
@@ -565,14 +556,14 @@ OpRes Recipient::broadcast_priority(msg_ptr& message, HASH32 channel_out)
     }
 
     OpRes res = OR_OK;
-    for (auto* target : selected)
+    for (const auto& target : selected)
     {
-        if (!target->recipient || target == last) continue;
-        OpRes r = target->recipient->send_deep(message, target->channel_in);
+        if (target == last) continue;
+        OpRes r = target.first->send_deep(message, target.second);
         if (r.fail()) res = OR_Failure;
     }
 
-    OpRes r = last->recipient->send(message, last->channel_in);
+    OpRes r = last.first->send(message, last.second);
     if (r.fail()) res = OR_Failure;
 
     return res;
@@ -582,30 +573,34 @@ OpRes Recipient::broadcast_priority_deep(msg_ptr& message, HASH32 channel_out)
 {
     if (!message) return OR_Failure;
 
-    MutexLocker loc(m_mutex);
-    RecipientChannel* c = _channel_nomutex(channel_out);
-    if (!c || c->recipients.empty()) return OR_NotFound;
+    using TargetRef = std::pair<Recipient*, HASH32>;
+    std::vector<TargetRef> selected;
 
-    std::vector<RecipientTarget*> selected;
-    selected.reserve(c->recipients.size());
-    for (auto& target : c->recipients)
     {
-        if (!target.recipient) continue;
-        selected.push_back(&target);
+        MutexLocker loc(m_mutex);
+        RecipientChannel* c = _channel_nomutex(channel_out);
+        if (!c || c->recipients.empty()) return OR_NotFound;
+
+        selected.reserve(c->recipients.size());
+        for (auto& target : c->recipients)
+        {
+            if (!target.recipient) continue;
+            selected.emplace_back(target.recipient, target.channel_in);
+        }
     }
+
     if (selected.empty()) return OR_OK;
 
-    std::vector<RecipientTarget*> reserved;
+    std::vector<TargetRef> reserved;
     reserved.reserve(selected.size());
 
-    for (auto* target : selected)
+    for (const auto& target : selected)
     {
-        if (!target->recipient) continue;
-        if (!target->recipient->reserve(message, target->channel_in))
+        if (!target.first->reserve(message, target.second))
         {
-            for (auto* entry : reserved)
+            for (const auto& entry : reserved)
             {
-                entry->recipient->reserve_revert(message, entry->channel_in);
+                entry.first->reserve_revert(message, entry.second);
             }
             return OR_Failure;
         }
@@ -613,10 +608,9 @@ OpRes Recipient::broadcast_priority_deep(msg_ptr& message, HASH32 channel_out)
     }
 
     OpRes res = OR_OK;
-    for (auto* target : selected)
+    for (const auto& target : selected)
     {
-        if (!target->recipient) continue;
-        OpRes r = target->recipient->send_deep(message, target->channel_in);
+        OpRes r = target.first->send_deep(message, target.second);
         if (r.fail()) res = OR_Failure;
     }
 
