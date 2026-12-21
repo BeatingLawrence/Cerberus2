@@ -30,6 +30,30 @@
 
 using namespace crb;
 
+struct Thread::Impl
+{
+#ifdef WINDOWS_SYSTEM
+    void* handle = nullptr;
+    unsigned threadId = 0;
+
+    static unsigned __stdcall entry(void* context)
+    {
+        auto* thread = static_cast<Thread*>(context);
+        thread->_thread();
+        return 0;
+    }
+#else
+    pthread_t handle{};
+
+    static void* entry(void* context)
+    {
+        auto* thread = static_cast<Thread*>(context);
+        thread->_thread();
+        return nullptr;
+    }
+#endif
+};
+
 CoreSet Thread::s_defaultCoreSet;
 
 #ifdef WINDOWS_SYSTEM
@@ -137,20 +161,6 @@ GROUP_AFFINITY coreSetToWindowsGroupAffinity(const CoreSet& coreSet)
 }  // namespace
 #endif
 
-//=============================================================================
-#ifdef WINDOWS_SYSTEM
-unsigned __stdcall Thread::_staticThread(void* context)
-#else
-void* Thread::_staticThread(void* context)
-#endif
-{
-    ((Thread*)context)->_thread();
-#ifdef WINDOWS_SYSTEM
-    return 0;
-#else
-    return nullptr;
-#endif
-}
 //=============================================================================
 void Thread::_thread()
 {
@@ -302,7 +312,7 @@ void Thread::_construct(ThreadPeriodicity periodicity, const TimeFrame& time, LS
     }
 
     unsigned threadId = 0;
-    uintptr_t handle = _beginthreadex(nullptr, static_cast<unsigned>(stackSize), &_staticThread, this,
+    uintptr_t handle = _beginthreadex(nullptr, static_cast<unsigned>(stackSize), &Impl::entry, this,
                                       CREATE_SUSPENDED, &threadId);
 
     if (handle == 0)
@@ -310,36 +320,36 @@ void Thread::_construct(ThreadPeriodicity periodicity, const TimeFrame& time, LS
         throw cSystemExc("_beginthreadex function failed: %s", strerror(errno));
     }
 
-    m_threadHandle = reinterpret_cast<void*>(handle);
-    m_threadId     = threadId;
+    m_impl->handle   = reinterpret_cast<void*>(handle);
+    m_impl->threadId = threadId;
 
     if (!effectiveCoreSet.empty())
     {
         GROUP_AFFINITY affinity = coreSetToWindowsGroupAffinity(effectiveCoreSet);
-        if (!SetThreadGroupAffinity(static_cast<HANDLE>(m_threadHandle), &affinity, nullptr))
+        if (!SetThreadGroupAffinity(static_cast<HANDLE>(m_impl->handle), &affinity, nullptr))
         {
             DWORD err = GetLastError();
-            terminateCreatedThread(m_threadHandle);
+            terminateCreatedThread(m_impl->handle);
             throw cSystemExc("SetThreadGroupAffinity function failed: %s", windowsErrorString(err).c_str());
         }
     }
 
     if (isRealtime)
     {
-        if (!SetThreadPriority(static_cast<HANDLE>(m_threadHandle), THREAD_PRIORITY_TIME_CRITICAL))
+        if (!SetThreadPriority(static_cast<HANDLE>(m_impl->handle), THREAD_PRIORITY_TIME_CRITICAL))
         {
             DWORD err = GetLastError();
-            terminateCreatedThread(m_threadHandle);
+            terminateCreatedThread(m_impl->handle);
             throw cSystemExc("SetThreadPriority function failed: %s", windowsErrorString(err).c_str());
         }
     }
 
-    setWindowsThreadName(static_cast<HANDLE>(m_threadHandle), m_threadName);
+    setWindowsThreadName(static_cast<HANDLE>(m_impl->handle), m_threadName);
 
-    if (ResumeThread(static_cast<HANDLE>(m_threadHandle)) == static_cast<DWORD>(-1))
+    if (ResumeThread(static_cast<HANDLE>(m_impl->handle)) == static_cast<DWORD>(-1))
     {
         DWORD err = GetLastError();
-        terminateCreatedThread(m_threadHandle);
+        terminateCreatedThread(m_impl->handle);
         throw cSystemExc("ResumeThread function failed: %s", windowsErrorString(err).c_str());
     }
 #else
@@ -476,7 +486,7 @@ void Thread::_construct(ThreadPeriodicity periodicity, const TimeFrame& time, LS
         }
     }
 
-    auto ret = pthread_create(&m_pthread, &attr, &_staticThread, this);
+    auto ret = pthread_create(&m_impl->handle, &attr, &Impl::entry, this);
     pthread_attr_destroy(&attr);
 
     if (ret)
@@ -498,7 +508,7 @@ void Thread::_construct(ThreadPeriodicity periodicity, const TimeFrame& time, LS
 
         param.sched_priority = prio;
 
-        int schedRet = pthread_setschedparam(m_pthread, SCHED_FIFO, &param);
+        int schedRet = pthread_setschedparam(m_impl->handle, SCHED_FIFO, &param);
 
         if (schedRet) throw cSystemExc("pthread_setschedparam function failed: %s", strerror(schedRet));
     }
@@ -511,7 +521,7 @@ void Thread::setThreadName(const std::string& name)
 {
     m_threadName = name;
 #ifdef WINDOWS_SYSTEM
-    setWindowsThreadName(static_cast<HANDLE>(m_threadHandle), m_threadName);
+    setWindowsThreadName(static_cast<HANDLE>(m_impl->handle), m_threadName);
 #endif
 }
 //=============================================================================
@@ -552,12 +562,7 @@ void Thread::checkIn(const std::string& name)
 //=============================================================================
 Thread::Thread(ThreadPeriodicity periodicity, const TimeFrame& time, LSIZE stackSize, const CoreSet& coreSet)
     : ThreadBase(periodicity),
-#ifdef WINDOWS_SYSTEM
-      m_threadHandle(nullptr),
-      m_threadId(0),
-#else
-      m_pthread(),
-#endif
+      m_impl(std::make_unique<Impl>()),
       m_joinMutex(),
       m_joined(false),
       m_detached(false),
@@ -579,12 +584,7 @@ Thread::Thread(ThreadPeriodicity periodicity, const TimeFrame& time, LSIZE stack
 //=============================================================================
 Thread::Thread(LSIZE stackSize, const CoreSet& coreSet)
     : ThreadBase(TP_Message),
-#ifdef WINDOWS_SYSTEM
-      m_threadHandle(nullptr),
-      m_threadId(0),
-#else
-      m_pthread(),
-#endif
+      m_impl(std::make_unique<Impl>()),
       m_joinMutex(),
       m_joined(false),
       m_detached(false),
@@ -606,12 +606,7 @@ Thread::Thread(LSIZE stackSize, const CoreSet& coreSet)
 //=============================================================================
 Thread::Thread(ThreadPeriodicity periodicity, LSIZE stackSize, const CoreSet& coreSet)
     : ThreadBase(periodicity),
-#ifdef WINDOWS_SYSTEM
-      m_threadHandle(nullptr),
-      m_threadId(0),
-#else
-      m_pthread(),
-#endif
+      m_impl(std::make_unique<Impl>()),
       m_joinMutex(),
       m_joined(false),
       m_detached(false),
@@ -635,8 +630,8 @@ Thread::~Thread()
 {
     checkOut();
 #ifdef WINDOWS_SYSTEM
-    closeThreadHandle(m_threadHandle);
-    m_threadId = 0;
+    closeThreadHandle(m_impl->handle);
+    m_impl->threadId = 0;
 #else
     if (m_stack)
     {
@@ -664,12 +659,12 @@ IntOpRes Thread::join(bool stop)
     if (m_detached) return OR_ThreadNotJoinable;
 
 #ifdef WINDOWS_SYSTEM
-    if (!m_threadHandle)
+    if (!m_impl->handle)
     {
         return OR_ThreadNotJoinable;
     }
 
-    DWORD ret = WaitForSingleObject(static_cast<HANDLE>(m_threadHandle), INFINITE);
+    DWORD ret = WaitForSingleObject(static_cast<HANDLE>(m_impl->handle), INFINITE);
     if (ret == WAIT_FAILED)
     {
         IntOpRes toReturn(OR_Failure);
@@ -677,12 +672,12 @@ IntOpRes Thread::join(bool stop)
         return toReturn;
     }
 
-    closeThreadHandle(m_threadHandle);
-    m_threadId = 0;
-    m_joined   = true;
+    closeThreadHandle(m_impl->handle);
+    m_impl->threadId = 0;
+    m_joined         = true;
     return m_retValue;
 #else
-    int ret = pthread_join(m_pthread, NULL);
+    int ret = pthread_join(m_impl->handle, NULL);
 
     if (ret)
     {
@@ -709,13 +704,13 @@ crb::OpRes Thread::detach()
     if (m_joined || m_detached) return OR_ThreadNotJoinable;
 
 #ifdef WINDOWS_SYSTEM
-    if (!m_threadHandle) return OR_ThreadNotJoinable;
-    closeThreadHandle(m_threadHandle);
-    m_threadId = 0;
-    m_detached = true;
+    if (!m_impl->handle) return OR_ThreadNotJoinable;
+    closeThreadHandle(m_impl->handle);
+    m_impl->threadId = 0;
+    m_detached       = true;
     return OR_OK;
 #else
-    int ret = pthread_detach(m_pthread);
+    int ret = pthread_detach(m_impl->handle);
 
     if (ret)
     {

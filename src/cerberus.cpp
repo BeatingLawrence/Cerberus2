@@ -346,12 +346,6 @@ CerberusInitConf Cerberus::cerberusDefaultParms()
     toReturn.coreSetup.threadPool          = 0;
     toReturn.coreSetup.backupThreadMaxTime = 10000;  // 10 seconds
 
-#ifdef WINDOWS_SYSTEM
-    toReturn.logSetup.infoRole.foregroundColor    = TERMINAL_FOREGROUND_GREEN;
-    toReturn.logSetup.warningRole.foregroundColor = (TERMINAL_FOREGROUND_GREEN | TERMINAL_FOREGROUND_RED);
-    toReturn.logSetup.errorRole.foregroundColor   = TERMINAL_FOREGROUND_RED;
-    toReturn.logSetup.debugRole.foregroundColor   = (TERMINAL_FOREGROUND_RED | TERMINAL_FOREGROUND_BLUE);
-#else
     toReturn.logSetup.infoRole.backgroundColor    = TERMINAL_BACKGROUND_BLACK;
     toReturn.logSetup.warningRole.backgroundColor = TERMINAL_BACKGROUND_BLACK;
     toReturn.logSetup.errorRole.backgroundColor   = TERMINAL_BACKGROUND_BLACK;
@@ -360,7 +354,6 @@ CerberusInitConf Cerberus::cerberusDefaultParms()
     toReturn.logSetup.warningRole.foregroundColor = TERMINAL_FOREGROUND_YELLOW;
     toReturn.logSetup.errorRole.foregroundColor   = TERMINAL_FOREGROUND_RED;
     toReturn.logSetup.debugRole.foregroundColor   = TERMINAL_FOREGROUND_MAGENTA;
-#endif
     return toReturn;
 }
 //=============================================================================

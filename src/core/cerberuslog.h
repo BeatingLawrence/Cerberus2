@@ -1,6 +1,7 @@
 #ifndef CERBERUS_CORE_CERBERUSLOG_H
 #define CERBERUS_CORE_CERBERUSLOG_H
 
+#include <atomic>
 #include <cstdint>
 #include <string>
 
@@ -18,8 +19,6 @@ namespace crb
         {
             friend class crb::Cerberus;
 
-            typedef void* HANDLE;
-
            private:
             CerberusLog(const CerberusLog& other) = delete;
 
@@ -27,23 +26,19 @@ namespace crb
             LoggerThread* m_logger;
             std::atomic<bool> m_loggerFlag;
 
-#if defined LINUX_SYSTEM || defined APPLE_SYSTEM
+            // Terminal formatting state. All fields are present on every
+            // platform so the class layout never depends on a platform macro.
             std::string m_infoForm;
             std::string m_warnForm;
             std::string m_errForm;
             std::string m_debForm;
-            static const char* m_endForm;
-            std::string parseFormdata(const LogRole& data);
-#else
-            HANDLE m_stdoutHandle_Windows;                             // used for Windows only
-            HANDLE m_stderrHandle_Windows;                             // used for Windows only
-            uint8_t m_infoLogTerminalFormatting_Windows;               // used for Windows only
-            uint8_t m_warningLogTerminalFormatting_Windows;            // used for Windows only
-            uint8_t m_errorLogTerminalFormatting_Windows;              // used for Windows only
-            uint8_t m_debugLogTerminalFormatting_Windows;              // used for Windows only
-            static const uint8_t EndOfFormatting_Windows;              // used for Windows only
-            uint8_t parseFormattingData_Windows(const LogRole& data);  // used for Windows only
-#endif
+            void* m_stdoutHandle_Windows;
+            void* m_stderrHandle_Windows;
+            uint8_t m_infoLogTerminalFormatting_Windows;
+            uint8_t m_warningLogTerminalFormatting_Windows;
+            uint8_t m_errorLogTerminalFormatting_Windows;
+            uint8_t m_debugLogTerminalFormatting_Windows;
+
             static bool isMultiLine(const std::string& str);
 
             static void align(std::string& str, LogLevel logLevel, uint32_t authorLen);

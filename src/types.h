@@ -1,11 +1,6 @@
 #ifndef CERBERUS_TYPES_H
 #define CERBERUS_TYPES_H
 
-#if !defined(WINDOWS_SYSTEM) && !defined(_WIN32) && !defined(WIN32)
-#include <sys/stat.h>
-#include <sys/types.h>
-#endif
-
 #include <algorithm>
 #include <atomic>
 #include <cstddef>
@@ -329,41 +324,7 @@ namespace crb
             return ret;
         }
 
-        void fromStr(const std::string& str)
-        {
-            clear();
-            std::string tmp;
-
-            if (str.empty())
-            {
-                absolute = false;
-                return;
-            }
-
-#if defined(WINDOWS_SYSTEM) || defined(_WIN32) || defined(WIN32)
-            absolute = str.front() == '/' || str.front() == '\\';
-#else
-            absolute = str.front() == '/';
-#endif
-
-            for (auto& el : str)
-            {
-#if defined(WINDOWS_SYSTEM) || defined(_WIN32) || defined(WIN32)
-                const bool separator = el == '/' || el == '\\';
-#else
-                const bool separator = el == '/';
-#endif
-                if (separator)
-                {
-                    if (!tmp.empty()) push_back(tmp);  // TODO USE REGEX
-                    tmp.clear();
-                }
-                else
-                    tmp.push_back(el);
-            }
-
-            if (!tmp.empty()) push_back(tmp);
-        }
+        CERBERUS_EXPORT void fromStr(const std::string& str);
     };
 
     template <class T>
@@ -514,12 +475,6 @@ namespace crb
         DateTime modTime;  // last modification time
         DateTime chgTime;  // last status change time
         DateTime creTime;  // file creation time
-
-#if defined(LINUX_SYSTEM)
-        void fromStat(const struct statx& stat_struct);
-#elif defined(APPLE_SYSTEM)
-        void fromStat(const struct stat& stat_struct);
-#endif
     };
 
     enum WordMatch : uint8_t

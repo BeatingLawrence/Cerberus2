@@ -269,6 +269,129 @@ FileMetadata fileMetadataFromWin32(const WIN32_FILE_ATTRIBUTE_DATA& stat_struct)
 }  // namespace
 #endif
 
+#if !defined(WINDOWS_SYSTEM)
+namespace
+{
+#if defined(LINUX_SYSTEM)
+FileMetadata fileMetadataFromStat(const struct statx& stat_struct)
+{
+    FileMetadata metadata = {};
+
+    // time
+    metadata.accTime.fromTimespec(stat_struct.stx_atime.tv_sec, stat_struct.stx_atime.tv_nsec);
+    metadata.modTime.fromTimespec(stat_struct.stx_mtime.tv_sec, stat_struct.stx_mtime.tv_nsec);
+    metadata.chgTime.fromTimespec(stat_struct.stx_ctime.tv_sec, stat_struct.stx_ctime.tv_nsec);
+    metadata.creTime.fromTimespec(stat_struct.stx_btime.tv_sec, stat_struct.stx_btime.tv_nsec);
+
+    // link refs
+    metadata.linkrefs = stat_struct.stx_nlink;
+
+    // mode
+    metadata.mode.user  = 0;
+    metadata.mode.group = 0;
+    metadata.mode.other = 0;
+
+    if (stat_struct.stx_mode & S_IRUSR) metadata.mode.user |= FP_READ;
+    if (stat_struct.stx_mode & S_IWUSR) metadata.mode.user |= FP_WRITE;
+    if (stat_struct.stx_mode & S_IXUSR) metadata.mode.user |= FP_EXEC;
+    if (stat_struct.stx_mode & S_ISUID) metadata.mode.user |= FP_UID;
+
+    if (stat_struct.stx_mode & S_IRGRP) metadata.mode.group |= FP_READ;
+    if (stat_struct.stx_mode & S_IWGRP) metadata.mode.group |= FP_WRITE;
+    if (stat_struct.stx_mode & S_IXGRP) metadata.mode.group |= FP_EXEC;
+    if (stat_struct.stx_mode & S_ISGID) metadata.mode.user |= FP_GID;
+
+    if (stat_struct.stx_mode & S_IROTH) metadata.mode.other |= FP_READ;
+    if (stat_struct.stx_mode & S_IWOTH) metadata.mode.other |= FP_WRITE;
+    if (stat_struct.stx_mode & S_IXOTH) metadata.mode.other |= FP_EXEC;
+    if (stat_struct.stx_mode & S_ISVTX) metadata.mode.user |= FP_STICKY;
+
+    // type
+    if (stat_struct.stx_mode & S_IFBLK)
+        metadata.type = FT_BLK;
+    else if (stat_struct.stx_mode & S_IFCHR)
+        metadata.type = FT_CHR;
+    else if (stat_struct.stx_mode & S_IFDIR)
+        metadata.type = FT_DIR;
+    else if (stat_struct.stx_mode & S_IFIFO)
+        metadata.type = FT_FIFO;
+    else if (stat_struct.stx_mode & S_IFLNK)
+        metadata.type = FT_LNK;
+    else if (stat_struct.stx_mode & S_IFREG)
+        metadata.type = FT_REG;
+    else if (stat_struct.stx_mode & S_IFSOCK)
+        metadata.type = FT_SOCK;
+
+    // size
+    metadata.size = stat_struct.stx_size;
+
+    // UID, GID
+    metadata.ownUID = stat_struct.stx_uid;
+    metadata.ownGID = stat_struct.stx_gid;
+    return metadata;
+}
+#elif defined(APPLE_SYSTEM)
+FileMetadata fileMetadataFromStat(const struct stat& stat_struct)
+{
+    FileMetadata metadata = {};
+
+    // time
+    metadata.accTime.fromTimespec(stat_struct.st_atimespec.tv_sec, stat_struct.st_atimespec.tv_nsec);
+    metadata.modTime.fromTimespec(stat_struct.st_mtimespec.tv_sec, stat_struct.st_mtimespec.tv_nsec);
+    metadata.chgTime.fromTimespec(stat_struct.st_ctimespec.tv_sec, stat_struct.st_ctimespec.tv_nsec);
+    metadata.creTime.fromTimespec(stat_struct.st_birthtimespec.tv_sec, stat_struct.st_birthtimespec.tv_nsec);
+
+    // link refs
+    metadata.linkrefs = stat_struct.st_nlink;
+
+    // mode
+    metadata.mode.user  = 0;
+    metadata.mode.group = 0;
+    metadata.mode.other = 0;
+
+    if (stat_struct.st_mode & S_IRUSR) metadata.mode.user |= FP_READ;
+    if (stat_struct.st_mode & S_IWUSR) metadata.mode.user |= FP_WRITE;
+    if (stat_struct.st_mode & S_IXUSR) metadata.mode.user |= FP_EXEC;
+    if (stat_struct.st_mode & S_ISUID) metadata.mode.user |= FP_UID;
+
+    if (stat_struct.st_mode & S_IRGRP) metadata.mode.group |= FP_READ;
+    if (stat_struct.st_mode & S_IWGRP) metadata.mode.group |= FP_WRITE;
+    if (stat_struct.st_mode & S_IXGRP) metadata.mode.group |= FP_EXEC;
+    if (stat_struct.st_mode & S_ISGID) metadata.mode.user |= FP_GID;
+
+    if (stat_struct.st_mode & S_IROTH) metadata.mode.other |= FP_READ;
+    if (stat_struct.st_mode & S_IWOTH) metadata.mode.other |= FP_WRITE;
+    if (stat_struct.st_mode & S_IXOTH) metadata.mode.other |= FP_EXEC;
+    if (stat_struct.st_mode & S_ISVTX) metadata.mode.user |= FP_STICKY;
+
+    // type
+    if (stat_struct.st_mode & S_IFBLK)
+        metadata.type = FT_BLK;
+    else if (stat_struct.st_mode & S_IFCHR)
+        metadata.type = FT_CHR;
+    else if (stat_struct.st_mode & S_IFDIR)
+        metadata.type = FT_DIR;
+    else if (stat_struct.st_mode & S_IFIFO)
+        metadata.type = FT_FIFO;
+    else if (stat_struct.st_mode & S_IFLNK)
+        metadata.type = FT_LNK;
+    else if (stat_struct.st_mode & S_IFREG)
+        metadata.type = FT_REG;
+    else if (stat_struct.st_mode & S_IFSOCK)
+        metadata.type = FT_SOCK;
+
+    // size
+    metadata.size = stat_struct.st_size;
+
+    // UID, GID
+    metadata.ownUID = stat_struct.st_uid;
+    metadata.ownGID = stat_struct.st_gid;
+    return metadata;
+}
+#endif
+}  // namespace
+#endif
+
 //=============================================================================
 OpRes File::existsAsFile(const Path& path)
 {
@@ -511,8 +634,6 @@ OpResData<FileMetadata> crb::File::stat(const Path& path)
     return fileMetadataFromWin32(stat_struct);
 
 #else
-    FileMetadata metadata = {};
-
 #if defined(LINUX_SYSTEM)
     struct statx stat_struct = {};
 
@@ -537,8 +658,7 @@ OpResData<FileMetadata> crb::File::stat(const Path& path)
 
 #endif
 
-    metadata.fromStat(stat_struct);
-    return metadata;
+    return fileMetadataFromStat(stat_struct);
 #endif
 }
 //=============================================================================
@@ -734,8 +854,6 @@ OpResData<FileMetadata> File::stat()
     return File::stat(m_path);
 
 #else
-    FileMetadata metadata = {};
-
 #if defined(LINUX_SYSTEM)
 
     struct statx stat_struct = {};
@@ -758,8 +876,7 @@ OpResData<FileMetadata> File::stat()
 
 #endif
 
-    metadata.fromStat(stat_struct);
-    return metadata;
+    return fileMetadataFromStat(stat_struct);
 #endif
 }
 //=============================================================================

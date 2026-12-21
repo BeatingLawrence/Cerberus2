@@ -55,23 +55,17 @@
 #include "../time/timeframe.h"
 #include "./threadbase.h"
 
+#include <memory>
 #include <mutex>
-
-#if !defined(WINDOWS_SYSTEM) && !defined(_WIN32) && !defined(WIN32)
-#include <pthread.h>
-#endif
 
 namespace crb
 {
     class Thread : public ThreadBase
     {
        private:
-#if defined(WINDOWS_SYSTEM) || defined(_WIN32) || defined(WIN32)
-        void* m_threadHandle;
-        unsigned m_threadId;
-#else
-        pthread_t m_pthread;
-#endif
+        struct Impl;
+        std::unique_ptr<Impl> m_impl;
+
         std::mutex m_joinMutex;
         bool m_joined;
         bool m_detached;
@@ -82,12 +76,6 @@ namespace crb
 
         void* m_stack;
         LSIZE m_stackSize;
-
-#if defined(WINDOWS_SYSTEM) || defined(_WIN32) || defined(WIN32)
-        static unsigned __stdcall _staticThread(void* context);
-#else
-        static void* _staticThread(void* context);
-#endif
 
         void _thread();
 

@@ -7,6 +7,7 @@
 #include "../types.h"
 #include "./cerberusutils.h"
 
+using namespace crb;
 using namespace crb::core;
 
 #define TIMESTAMP_STRING_LEN 23
@@ -15,37 +16,23 @@ using namespace crb::core;
 
 #if defined LINUX_SYSTEM || defined APPLE_SYSTEM
 #include <unistd.h>
-#define NEWLINE "\n"
-const char* CerberusLog::m_endForm = "\033[0m";
-#else
+#elif defined WINDOWS_SYSTEM
+#ifndef WIN32_LEAN_AND_MEAN
+#define WIN32_LEAN_AND_MEAN
+#endif
+#ifndef NOMINMAX
+#define NOMINMAX
+#endif
 #include <windows.h>
-#define NEWLINE "\r\n"
-const uint8_t CerberusLog::EndOfFormatting_Windows =
-    TERMINAL_FOREGROUND_BLUE | TERMINAL_FOREGROUND_GREEN | TERMINAL_FOREGROUND_RED;
 #endif
 
-//=============================================================================
-CerberusLog::CerberusLog()
-    : m_logConf(),
-      m_logger(nullptr),
-      m_loggerFlag(false)
+namespace
 {
-    m_logConf = Cerberus::cerberusDefaultParms().logSetup;
-}
-//=============================================================================
-CerberusLog::~CerberusLog()
-{
-    if (!m_logger) return;
+constexpr const char* kFormatReset = "\033[0m";
 
-    m_logger->join(true);
-    delete m_logger;
-}
-//=============================================================================
-#if defined LINUX_SYSTEM || defined APPLE_SYSTEM
-std::string CerberusLog::parseFormdata(const LogRole& data)
+std::string parseFormdata(const LogRole& data)
 {
-    std::string toReturn;
-    toReturn = "\033[";
+    std::string toReturn = "\033[";
 
     for (auto& el : data.textFormatting)
         if (el != 0) toReturn += CerberusUtils::strPrint("%u;", el);
@@ -59,15 +46,95 @@ std::string CerberusLog::parseFormdata(const LogRole& data)
     toReturn += 'm';
     return toReturn;
 }
-#endif
-//=============================================================================
+
 #ifdef WINDOWS_SYSTEM
-uint8_t CerberusLog::parseFormattingData_Windows(const LogRole& data)
+uint8_t windowsForeground(uint8_t sgrCode)
 {
-    return data.backgroundColor | data.foregroundColor | data.textFormatting[0] | data.textFormatting[1] |
-           data.textFormatting[2];
+    switch (sgrCode)
+    {
+        case TERMINAL_FOREGROUND_RED:
+            return FOREGROUND_RED;
+        case TERMINAL_FOREGROUND_GREEN:
+            return FOREGROUND_GREEN;
+        case TERMINAL_FOREGROUND_YELLOW:
+            return FOREGROUND_RED | FOREGROUND_GREEN;
+        case TERMINAL_FOREGROUND_BLUE:
+            return FOREGROUND_BLUE;
+        case TERMINAL_FOREGROUND_MAGENTA:
+            return FOREGROUND_RED | FOREGROUND_BLUE;
+        case TERMINAL_FOREGROUND_CYAN:
+            return FOREGROUND_GREEN | FOREGROUND_BLUE;
+        case TERMINAL_FOREGROUND_WHITE:
+            return FOREGROUND_RED | FOREGROUND_GREEN | FOREGROUND_BLUE;
+        default:
+            return 0;
+    }
+}
+
+uint8_t windowsBackground(uint8_t sgrCode)
+{
+    switch (sgrCode)
+    {
+        case TERMINAL_BACKGROUND_RED:
+            return BACKGROUND_RED;
+        case TERMINAL_BACKGROUND_GREEN:
+            return BACKGROUND_GREEN;
+        case TERMINAL_BACKGROUND_YELLOW:
+            return BACKGROUND_RED | BACKGROUND_GREEN;
+        case TERMINAL_BACKGROUND_BLUE:
+            return BACKGROUND_BLUE;
+        case TERMINAL_BACKGROUND_MAGENTA:
+            return BACKGROUND_RED | BACKGROUND_BLUE;
+        case TERMINAL_BACKGROUND_CYAN:
+            return BACKGROUND_GREEN | BACKGROUND_BLUE;
+        case TERMINAL_BACKGROUND_WHITE:
+            return BACKGROUND_RED | BACKGROUND_GREEN | BACKGROUND_BLUE;
+        default:
+            return 0;
+    }
+}
+
+uint8_t parseFormattingData_Windows(const LogRole& data)
+{
+    uint8_t value = windowsForeground(data.foregroundColor) | windowsBackground(data.backgroundColor);
+
+    for (auto formatting : data.textFormatting)
+    {
+        if (formatting == TERMINAL_BOLD || formatting == TERMINAL_FOREGROUND_INTENSITY)
+            value |= FOREGROUND_INTENSITY;
+    }
+
+    return value;
 }
 #endif
+}  // namespace
+
+//=============================================================================
+CerberusLog::CerberusLog()
+    : m_logConf(),
+      m_logger(nullptr),
+      m_loggerFlag(false),
+      m_infoForm(),
+      m_warnForm(),
+      m_errForm(),
+      m_debForm(),
+      m_stdoutHandle_Windows(nullptr),
+      m_stderrHandle_Windows(nullptr),
+      m_infoLogTerminalFormatting_Windows(0),
+      m_warningLogTerminalFormatting_Windows(0),
+      m_errorLogTerminalFormatting_Windows(0),
+      m_debugLogTerminalFormatting_Windows(0)
+{
+    m_logConf = Cerberus::cerberusDefaultParms().logSetup;
+}
+//=============================================================================
+CerberusLog::~CerberusLog()
+{
+    if (!m_logger) return;
+
+    m_logger->join(true);
+    delete m_logger;
+}
 //=============================================================================
 void CerberusLog::log(const std::string& str, LogLevel logLevel, const std::string& author, bool application)
 {
@@ -117,18 +184,19 @@ void CerberusLog::llDebug(const std::string& str)
 void CerberusLog::setup(const LogConf& parms)
 {
     m_logConf = parms;
-    // m_stdoutHandle_Windows                 = nullptr;
-    // m_stderrHandle_Windows                 = nullptr;
-    // m_infoLogTerminalFormatting_Windows    = 0;
-    // m_warningLogTerminalFormatting_Windows = 0;
-    // m_errorLogTerminalFormatting_Windows   = 0;
-    // m_debugLogTerminalFormatting_Windows   = 0;
-#ifndef WINDOWS_SYSTEM
+
     m_infoForm.clear();
     m_warnForm.clear();
     m_errForm.clear();
     m_debForm.clear();
+    m_stdoutHandle_Windows                 = nullptr;
+    m_stderrHandle_Windows                 = nullptr;
+    m_infoLogTerminalFormatting_Windows    = 0;
+    m_warningLogTerminalFormatting_Windows = 0;
+    m_errorLogTerminalFormatting_Windows   = 0;
+    m_debugLogTerminalFormatting_Windows   = 0;
 
+#ifndef WINDOWS_SYSTEM
     if (m_logConf.colorFormatting)
     {
         // determine if wanted color formatting is actually applicable
@@ -220,29 +288,27 @@ std::string CerberusLog::toFormattedLog(const std::string& str, LogLevel ll, con
 #ifdef WINDOWS_SYSTEM
     return toRawLog(str, ll, a, t);
 #else
-
     switch (ll)
     {
         case LL_Debug:
-            return CerberusUtils::strPrint("%s%s [%sDBG%s] %s%s", m_endForm, t.c_str(), m_debForm.c_str(),
-                                           m_endForm, a.c_str(), str.c_str());
+            return CerberusUtils::strPrint("%s%s [%sDBG%s] %s%s", kFormatReset, t.c_str(), m_debForm.c_str(),
+                                           kFormatReset, a.c_str(), str.c_str());
 
         case LL_Info:
-            return CerberusUtils::strPrint("%s%s [%sINF%s] %s%s", m_endForm, t.c_str(), m_infoForm.c_str(),
-                                           m_endForm, a.c_str(), str.c_str());
+            return CerberusUtils::strPrint("%s%s [%sINF%s] %s%s", kFormatReset, t.c_str(), m_infoForm.c_str(),
+                                           kFormatReset, a.c_str(), str.c_str());
 
         case LL_Error:
-            return CerberusUtils::strPrint("%s%s [%sERR%s] %s%s", m_endForm, t.c_str(), m_errForm.c_str(),
-                                           m_endForm, a.c_str(), str.c_str());
+            return CerberusUtils::strPrint("%s%s [%sERR%s] %s%s", kFormatReset, t.c_str(), m_errForm.c_str(),
+                                           kFormatReset, a.c_str(), str.c_str());
 
         case LL_Warning:
-            return CerberusUtils::strPrint("%s%s [%sWRN%s] %s%s", m_endForm, t.c_str(),
-                                           m_warnForm.c_str(), m_endForm, a.c_str(), str.c_str());
+            return CerberusUtils::strPrint("%s%s [%sWRN%s] %s%s", kFormatReset, t.c_str(), m_warnForm.c_str(),
+                                           kFormatReset, a.c_str(), str.c_str());
 
         default:
             break;
     }
-
 #endif
 
     return "";

@@ -5,7 +5,7 @@
 #include <random>
 #include <cerrno>
 
-#if defined(APPLE_SYSTEM) || defined(LINUX_SYSTEM)
+#if !defined(_WIN32) && !defined(_WIN64)
 #include <signal.h>
 #include <sys/resource.h>
 #include <sys/wait.h>
@@ -421,7 +421,7 @@ TEST_F(FileCacheTest, appendModeAndSparseWritesUseCorrectOffsets)
     expectRead(content.size() - page - 12, page + 12);
 }
 
-#if defined(APPLE_SYSTEM) || defined(LINUX_SYSTEM)
+#if !defined(_WIN32) && !defined(_WIN64)
 TEST(FileWriteTest, reportsFlushFailure)
 {
     // Restrict only a child process: fwrite can accept a buffered byte while

@@ -24,11 +24,9 @@ namespace crb
 {
     class File;
 
-#if defined(WINDOWS_SYSTEM) || defined(_WIN32) || defined(WIN32)
+    // Opaque native socket handle; wide enough for both POSIX descriptors and
+    // Windows SOCKET values.
     using SocketHandle = uintptr_t;
-#else
-    using SocketHandle = int;
-#endif
 
     class Socket
     {
@@ -305,13 +303,13 @@ namespace crb
         // [Ownership: caller]
         CERBERUS_EXPORT cerberus_socket accept();
 
-#ifdef LINUX_SYSTEM
         //  If cork == true then stop sending out frames with send()
         //  If cork == false then send all the outgoing queue
         //  This is useful to compose a buffer using multiple send() calls and then
-        //  send all the buffer at once calling setCork(false)
-        OpRes setCork(bool cork = true);
-#endif
+        //  send all the buffer at once calling setCork(false).
+        //  On platforms without TCP_CORK support this method returns OR_Unavailable.
+        CERBERUS_EXPORT OpRes setCork(bool cork = true);
+
         //  Set the Nagle algorithm state. As default, TCP sockets have it enabled (system dependent)
         CERBERUS_EXPORT OpRes useNagle(bool use = true);
 

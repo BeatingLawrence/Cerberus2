@@ -1,12 +1,25 @@
 #include "systimer.h"
-#ifdef LINUX_SYSTEM
+
+#if defined(LINUX_SYSTEM)
 #include <cerrno>
 #include <cstring>
 #include <cstdint>
+#include <signal.h>
+#include <time.h>
 
 #include "src/cerberus.h"
 
 using namespace crb::time;
+
+struct SysTimer::NativeCallback
+{
+    static void notify(sigval val)
+    {
+        auto* timer = static_cast<SysTimer*>(val.sival_ptr);
+        timer->m_running = false;
+        timer->m_callback(timer->m_ctx);
+    }
+};
 
 namespace
 {
@@ -28,6 +41,16 @@ timespec fromNs(uint64_t ns)
     ts.tv_nsec = static_cast<long>(ns % 1000000000ull);
     return ts;
 }
+
+timer_t toNativeTimerId(std::uintptr_t id)
+{
+    return reinterpret_cast<timer_t>(id);
+}
+
+std::uintptr_t fromNativeTimerId(timer_t id)
+{
+    return reinterpret_cast<std::uintptr_t>(id);
+}
 }  // namespace
 
 //=============================================================================
@@ -37,12 +60,6 @@ void SysTimer::defaultTimeoutCallback(void *ctx)
     // noop
 }
 //=============================================================================
-void SysTimer::mainCallback(sigval val)
-{
-    ((SysTimer *)val.sival_ptr)->m_running = false;
-    ((SysTimer *)val.sival_ptr)->m_callback(((SysTimer *)val.sival_ptr)->m_ctx);
-}
-//=============================================================================
 bool SysTimer::ensureTimer()
 {
     if (m_timerCreated) return true;
@@ -50,16 +67,18 @@ bool SysTimer::ensureTimer()
     sigevent event{};
 
     event.sigev_notify          = SIGEV_THREAD;
-    event.sigev_notify_function = &mainCallback;
+    event.sigev_notify_function = &NativeCallback::notify;
     event.sigev_value.sival_ptr = this;
 
-    if (timer_create(CLOCK_MONOTONIC, &event, &m_timerId) == -1)
+    timer_t timerId = 0;
+    if (timer_create(CLOCK_MONOTONIC, &event, &timerId) == -1)
     {
         logDebug("error in timer_create: %s", strerror(errno));
         m_failed = true;
         return false;
     }
 
+    m_timerId = fromNativeTimerId(timerId);
     m_timerCreated = true;
     return true;
 }
@@ -74,7 +93,7 @@ SysTimer::SysTimer()
       m_periodic(false),
       m_time(),
       m_periodNs(0),
-      m_nextDeadline{},
+      m_nextDeadlineNs(0),
       m_deadlineArmed(false),
       m_overrun(false)
 {
@@ -83,7 +102,7 @@ SysTimer::SysTimer()
 SysTimer::~SysTimer()
 {
     if (!m_timerCreated) return;
-    if (timer_delete(m_timerId) == -1)
+    if (timer_delete(toNativeTimerId(m_timerId)) == -1)
     {
         logDebug("error in timer_delete: %s", strerror(errno));
     }
@@ -91,7 +110,7 @@ SysTimer::~SysTimer()
 //=============================================================================
 SysTimer::SysTimer(const TimeFrame &time, bool periodic)
     : m_callback(&defaultTimeoutCallback),
-      m_ctx(),
+      m_ctx(nullptr),
       m_running(false),
       m_timerId(0),
       m_timerCreated(false),
@@ -99,7 +118,7 @@ SysTimer::SysTimer(const TimeFrame &time, bool periodic)
       m_periodic(periodic),
       m_time(time),
       m_periodNs(toNs(time)),
-      m_nextDeadline{},
+      m_nextDeadlineNs(0),
       m_deadlineArmed(false),
       m_overrun(false)
 {
@@ -128,7 +147,7 @@ void SysTimer::start()
         spec.it_interval.tv_sec  = spec.it_value.tv_sec;
     }
 
-    if (timer_settime(m_timerId, 0, &spec, nullptr) == -1)
+    if (timer_settime(toNativeTimerId(m_timerId), 0, &spec, nullptr) == -1)
     {
         logDebug("error in timer_settime: %s", strerror(errno));
         m_failed = true;
@@ -149,7 +168,7 @@ void SysTimer::stop()
 
     itimerspec spec{};
 
-    if (timer_settime(m_timerId, 0, &spec, nullptr) == -1)
+    if (timer_settime(toNativeTimerId(m_timerId), 0, &spec, nullptr) == -1)
     {
         logDebug("error in timer_settime: %s", strerror(errno));
         m_failed = true;
@@ -185,7 +204,7 @@ void SysTimer::startDeadline()
         return;
     }
 
-    m_nextDeadline = fromNs(toNs(now) + m_periodNs);
+    m_nextDeadlineNs = toNs(now) + m_periodNs;
     m_deadlineArmed = true;
     m_overrun = false;
 }
@@ -211,16 +230,17 @@ bool SysTimer::waitDeadline()
     }
 
     const uint64_t nowNs = toNs(now);
-    uint64_t deadlineNs = toNs(m_nextDeadline);
+    uint64_t deadlineNs = m_nextDeadlineNs;
 
     m_overrun = (nowNs >= deadlineNs);
 
     if (!m_overrun)
     {
+        const timespec deadlineTs = fromNs(deadlineNs);
         int ret = 0;
         do
         {
-            ret = clock_nanosleep(CLOCK_MONOTONIC, TIMER_ABSTIME, &m_nextDeadline, nullptr);
+            ret = clock_nanosleep(CLOCK_MONOTONIC, TIMER_ABSTIME, &deadlineTs, nullptr);
         } while (ret == EINTR);
 
         if (ret != 0)
@@ -235,7 +255,7 @@ bool SysTimer::waitDeadline()
         deadlineNs += m_periodNs;
     } while (deadlineNs <= nowNs);
 
-    m_nextDeadline = fromNs(deadlineNs);
+    m_nextDeadlineNs = deadlineNs;
     return m_overrun;
 }
 //=============================================================================
@@ -265,6 +285,20 @@ uint64_t toNs(const crb::TimeFrame& time)
 {
     return time.toMicroseconds() * 1000u;
 }
+
+uint64_t steadyNowNs()
+{
+    using namespace std::chrono;
+    return static_cast<uint64_t>(
+        duration_cast<nanoseconds>(steady_clock::now().time_since_epoch()).count());
+}
+
+std::chrono::steady_clock::time_point steadyTimePoint(uint64_t ns)
+{
+    using namespace std::chrono;
+    return steady_clock::time_point(
+        duration_cast<steady_clock::duration>(nanoseconds(static_cast<int64_t>(ns))));
+}
 }  // namespace
 
 //=============================================================================
@@ -284,12 +318,13 @@ SysTimer::SysTimer()
     : m_callback(&defaultTimeoutCallback),
       m_ctx(nullptr),
       m_running(false),
+      m_timerId(0),
       m_timerCreated(false),
       m_failed(false),
       m_periodic(false),
       m_time(),
       m_periodNs(0),
-      m_nextDeadline{},
+      m_nextDeadlineNs(0),
       m_deadlineArmed(false),
       m_overrun(false)
 {
@@ -301,12 +336,13 @@ SysTimer::SysTimer(const TimeFrame &time, bool periodic)
     : m_callback(&defaultTimeoutCallback),
       m_ctx(nullptr),
       m_running(false),
+      m_timerId(0),
       m_timerCreated(false),
       m_failed(false),
       m_periodic(periodic),
       m_time(time),
       m_periodNs(toNs(time)),
-      m_nextDeadline{},
+      m_nextDeadlineNs(0),
       m_deadlineArmed(false),
       m_overrun(false)
 {
@@ -353,7 +389,7 @@ void SysTimer::startDeadline()
         return;
     }
 
-    m_nextDeadline = std::chrono::steady_clock::now() + std::chrono::nanoseconds(m_periodNs);
+    m_nextDeadlineNs = steadyNowNs() + m_periodNs;
     m_deadlineArmed = true;
     m_overrun = false;
 }
@@ -369,15 +405,16 @@ bool SysTimer::waitDeadline()
     if (!m_deadlineArmed) startDeadline();
     if (!m_deadlineArmed) return m_overrun;
 
-    const auto now = std::chrono::steady_clock::now();
-    m_overrun = now >= m_nextDeadline;
+    const uint64_t nowNs = steadyNowNs();
+    m_overrun = nowNs >= m_nextDeadlineNs;
 
-    if (!m_overrun) std::this_thread::sleep_until(m_nextDeadline);
+    if (!m_overrun)
+        std::this_thread::sleep_until(steadyTimePoint(m_nextDeadlineNs));
 
     do
     {
-        m_nextDeadline += std::chrono::nanoseconds(m_periodNs);
-    } while (m_nextDeadline <= std::chrono::steady_clock::now());
+        m_nextDeadlineNs += m_periodNs;
+    } while (m_nextDeadlineNs <= steadyNowNs());
 
     return m_overrun;
 }

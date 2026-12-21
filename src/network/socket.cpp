@@ -1658,9 +1658,9 @@ cerberus_socket Socket::accept()
     return cerberus_socket(new Socket(m_type, fd.value, h, m_sslCtx));
 }
 //=============================================================================
-#ifdef LINUX_SYSTEM
 OpRes Socket::setCork(bool cork)
 {
+#ifdef LINUX_SYSTEM
     if (isFailed()) return OR_FailedInstance;
 
     if (transportType() != TCP) return OR_Unavailable;
@@ -1673,8 +1673,11 @@ OpRes Socket::setCork(bool cork)
     }
 
     return OR_OK;
-}
+#else
+    (void)cork;
+    return OR_Unavailable;
 #endif
+}
 //=============================================================================
 OpRes Socket::useNagle(bool use)
 {

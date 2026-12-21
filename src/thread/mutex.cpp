@@ -8,6 +8,8 @@
 #define NOMINMAX
 #endif
 #include <windows.h>
+#else
+#include <pthread.h>
 #endif
 
 #include <cstring>
@@ -17,25 +19,31 @@
 
 using namespace crb;
 
+struct Mutex::Impl
+{
+    MutexType type;
+
+#ifdef WINDOWS_SYSTEM
+    void* handle;
+#else
+    pthread_mutex_t mutex;
+#endif
+};
+
 //============================================================================
 Mutex::Mutex(MutexType type)
-    :
-#ifdef WINDOWS_SYSTEM
-      m_pmutex(nullptr),
-      m_type(type),
-#else
-      m_pmutex(),
-#endif
-      m_valid(false)
+    : m_impl(new Impl{type})
 {
 #ifdef WINDOWS_SYSTEM
+    m_impl->handle = nullptr;
+
     switch (type)
     {
         case Simple:
         {
             auto lock = new SRWLOCK;
             InitializeSRWLock(lock);
-            m_pmutex = lock;
+            m_impl->handle = lock;
         }
         break;
 
@@ -43,17 +51,17 @@ Mutex::Mutex(MutexType type)
         {
             auto lock = new CRITICAL_SECTION;
             InitializeCriticalSection(lock);
-            m_pmutex = lock;
+            m_impl->handle = lock;
         }
         break;
     }
-
-    m_valid = true;
 #else
     pthread_mutexattr_t attr{};
 
     if (pthread_mutexattr_init(&attr))
     {
+        delete m_impl;
+        m_impl = nullptr;
         throw cSystemExc("pthread_mutexattr_init error");
     }
 
@@ -72,92 +80,96 @@ Mutex::Mutex(MutexType type)
 
     if (pthread_mutexattr_settype(&attr, kind))
     {
+        pthread_mutexattr_destroy(&attr);
+        delete m_impl;
+        m_impl = nullptr;
         throw cSystemExc("pthread_mutexattr_settype error");
     }
 
-    auto ret = pthread_mutex_init(&m_pmutex, &attr);  // default parameters
+    auto ret = pthread_mutex_init(&m_impl->mutex, &attr);  // default parameters
+    pthread_mutexattr_destroy(&attr);
 
     if (ret)
     {
+        delete m_impl;
+        m_impl = nullptr;
         throw cSystemExc("pthread_mutex_init error %s", strerror(ret));
     }
-
-    pthread_mutexattr_destroy(&attr);
-
-    m_valid = true;
 #endif
 }
 //============================================================================
 Mutex::Mutex(Mutex &&other)
-    :
-#ifdef WINDOWS_SYSTEM
-      m_pmutex(other.m_pmutex),
-      m_type(other.m_type),
-#else
-      m_pmutex(other.m_pmutex),
-#endif
-      m_valid(other.m_valid)
+    : m_impl(other.m_impl)
 {
-#ifdef WINDOWS_SYSTEM
-    other.m_pmutex = nullptr;
-#endif
-    other.m_valid = false;
+    other.m_impl = nullptr;
 }
 //============================================================================
 Mutex::~Mutex()
 {
-    if (!m_valid) return;
+    if (!m_impl) return;
 #ifdef WINDOWS_SYSTEM
-    if (m_type == Recursive)
+    if (m_impl->type == Recursive)
     {
-        DeleteCriticalSection(static_cast<CRITICAL_SECTION*>(m_pmutex));
-        delete static_cast<CRITICAL_SECTION*>(m_pmutex);
+        DeleteCriticalSection(static_cast<CRITICAL_SECTION*>(m_impl->handle));
+        delete static_cast<CRITICAL_SECTION*>(m_impl->handle);
     }
     else
     {
-        delete static_cast<SRWLOCK*>(m_pmutex);
+        delete static_cast<SRWLOCK*>(m_impl->handle);
     }
-
-    m_pmutex = nullptr;
 #else
-    pthread_mutex_unlock(&m_pmutex);
-    pthread_mutex_destroy(&m_pmutex);
+    pthread_mutex_unlock(&m_impl->mutex);
+    pthread_mutex_destroy(&m_impl->mutex);
+#endif
+    delete m_impl;
+    m_impl = nullptr;
+}
+//============================================================================
+void* Mutex::nativeHandle() const
+{
+    if (!m_impl) return nullptr;
+#ifdef WINDOWS_SYSTEM
+    return m_impl->handle;
+#else
+    return &m_impl->mutex;
 #endif
 }
 //============================================================================
+MutexType Mutex::nativeType() const { return m_impl ? m_impl->type : Simple; }
+//============================================================================
 bool Mutex::lock(bool block)
 {
-    if (!m_valid)
+    if (!m_impl)
     {
         throw cIllegalStateExc("lock called on an invalid Mutex");
     }
 
 #ifdef WINDOWS_SYSTEM
-    if (m_type == Recursive)
+    if (m_impl->type == Recursive)
     {
         if (block)
         {
-            EnterCriticalSection(static_cast<CRITICAL_SECTION*>(m_pmutex));
+            EnterCriticalSection(static_cast<CRITICAL_SECTION*>(m_impl->handle));
             return true;
         }
 
-        return TryEnterCriticalSection(static_cast<CRITICAL_SECTION*>(m_pmutex)) != 0;
+        return TryEnterCriticalSection(static_cast<CRITICAL_SECTION*>(m_impl->handle)) != 0;
     }
 
     if (block)
     {
-        AcquireSRWLockExclusive(static_cast<SRWLOCK*>(m_pmutex));
+        AcquireSRWLockExclusive(static_cast<SRWLOCK*>(m_impl->handle));
         return true;
     }
 
-    return TryAcquireSRWLockExclusive(static_cast<SRWLOCK*>(m_pmutex)) != 0;
+    return TryAcquireSRWLockExclusive(static_cast<SRWLOCK*>(m_impl->handle)) != 0;
 #else
     int ret = 0;
 
     if (block)
-        ret = pthread_mutex_lock(&m_pmutex);
+        ret = pthread_mutex_lock(&m_impl->mutex);
     else
-        ret = pthread_mutex_trylock(&m_pmutex);
+        ret = pthread_mutex_trylock(&m_impl->mutex);
 
     if (ret)
     {
@@ -168,7 +180,7 @@ bool Mutex::lock(bool block)
 #ifdef LINUX_SYSTEM
         else if (ret == EOWNERDEAD)
         {
-            if (pthread_mutex_consistent(&m_pmutex))
+            if (pthread_mutex_consistent(&m_impl->mutex))
             {
                 throw cSystemExc("pthread_mutex_consistent error %s", strerror(ret));
             }
@@ -186,18 +198,18 @@ bool Mutex::lock(bool block)
 //=============================================================================
 void Mutex::unlock()
 {
-    if (!m_valid)
+    if (!m_impl)
     {
         throw cIllegalStateExc("unlock called on an invalid Mutex");
     }
 
 #ifdef WINDOWS_SYSTEM
-    if (m_type == Recursive)
-        LeaveCriticalSection(static_cast<CRITICAL_SECTION*>(m_pmutex));
+    if (m_impl->type == Recursive)
+        LeaveCriticalSection(static_cast<CRITICAL_SECTION*>(m_impl->handle));
     else
-        ReleaseSRWLockExclusive(static_cast<SRWLOCK*>(m_pmutex));
+        ReleaseSRWLockExclusive(static_cast<SRWLOCK*>(m_impl->handle));
 #else
-    auto ret = pthread_mutex_unlock(&m_pmutex);
+    auto ret = pthread_mutex_unlock(&m_impl->mutex);
 
     if (ret)
     {

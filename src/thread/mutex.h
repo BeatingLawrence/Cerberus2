@@ -9,10 +9,6 @@
  *  This interface offers locking, unlocking and conditional-locking of mutexes.
  */
 
-#if !defined(WINDOWS_SYSTEM) && !defined(_WIN32) && !defined(WIN32)
-#include <pthread.h>
-#endif
-
 #include "../Cerberus_global.h"
 #include "../types.h"
 
@@ -25,13 +21,13 @@ namespace crb
         friend class ::crb::ThreadBase;
 
        private:
-#if defined(WINDOWS_SYSTEM) || defined(_WIN32) || defined(WIN32)
-        void* m_pmutex;
-        MutexType m_type;
-#else
-        pthread_mutex_t m_pmutex;
-#endif
-        bool m_valid;
+        struct Impl;
+        Impl* m_impl;
+
+        // Private helpers used by ThreadBase to wait on a condition variable
+        // with the native mutex. Their concrete types stay in mutex.cpp.
+        void* nativeHandle() const;
+        MutexType nativeType() const;
 
        public:
         CERBERUS_EXPORT Mutex(MutexType type = Simple);

@@ -8,6 +8,8 @@
 #define NOMINMAX
 #endif
 #include <windows.h>
+#else
+#include <pthread.h>
 #endif
 
 #include <cstring>
@@ -23,7 +25,7 @@ ThreadBase::ThreadBase(ThreadPeriodicity periodicity)
     : Recordable(),
       Recipient(&m_mutex),
       m_mutex(),
-      m_cond(),
+      m_cond(nullptr),
       m_pausedFlag(true),
       m_terminateFlag(false),
       m_dead(false),
@@ -31,9 +33,9 @@ ThreadBase::ThreadBase(ThreadPeriodicity periodicity)
       m_periodicity(periodicity)
 {
 #ifdef WINDOWS_SYSTEM
-    m_cond = new CONDITION_VARIABLE;
-    InitializeConditionVariable(static_cast<CONDITION_VARIABLE*>(m_cond));
-    return;
+    auto* cond = new CONDITION_VARIABLE;
+    InitializeConditionVariable(cond);
+    m_cond = cond;
 #else
     pthread_condattr_t attr{};
 
@@ -41,11 +43,18 @@ ThreadBase::ThreadBase(ThreadPeriodicity periodicity)
 
     if (ret) throw cSystemExc("pthread_condattr_init error %s", strerror(ret));
 
-    ret = pthread_cond_init(&m_cond, &attr);
-
-    if (ret) throw cSystemExc("pthread_cond_init error %s", strerror(ret));
+    auto* cond = new pthread_cond_t{};
+    ret = pthread_cond_init(cond, &attr);
 
     pthread_condattr_destroy(&attr);
+
+    if (ret)
+    {
+        delete cond;
+        throw cSystemExc("pthread_cond_init error %s", strerror(ret));
+    }
+
+    m_cond = cond;
 #endif
 }
 //=============================================================================
@@ -53,10 +62,15 @@ ThreadBase::~ThreadBase()
 {
 #ifdef WINDOWS_SYSTEM
     delete static_cast<CONDITION_VARIABLE*>(m_cond);
-    m_cond = nullptr;
 #else
-    pthread_cond_destroy(&m_cond);
+    auto* cond = static_cast<pthread_cond_t*>(m_cond);
+    if (cond)
+    {
+        pthread_cond_destroy(cond);
+        delete cond;
+    }
 #endif
+    m_cond = nullptr;
 }
 //=============================================================================
 void ThreadBase::setPausedFlag(bool state)
@@ -66,7 +80,7 @@ void ThreadBase::setPausedFlag(bool state)
 #ifdef WINDOWS_SYSTEM
     WakeConditionVariable(static_cast<CONDITION_VARIABLE*>(m_cond));
 #else
-    int ret = pthread_cond_signal(&m_cond);
+    int ret = pthread_cond_signal(static_cast<pthread_cond_t*>(m_cond));
 
     if (ret) throw cSystemExc("pthread_cond_signal error %s", strerror(ret));
 #endif
@@ -90,20 +104,21 @@ void ThreadBase::pause()
     {
 #ifdef WINDOWS_SYSTEM
         BOOL ret = 0;
-        if (m_mutex.m_type == Recursive)
+        if (m_mutex.nativeType() == Recursive)
         {
             ret = SleepConditionVariableCS(static_cast<CONDITION_VARIABLE*>(m_cond),
-                                           static_cast<CRITICAL_SECTION*>(m_mutex.m_pmutex), INFINITE);
+                                           static_cast<CRITICAL_SECTION*>(m_mutex.nativeHandle()), INFINITE);
         }
         else
         {
             ret = SleepConditionVariableSRW(static_cast<CONDITION_VARIABLE*>(m_cond),
-                                            static_cast<SRWLOCK*>(m_mutex.m_pmutex), INFINITE, 0);
+                                            static_cast<SRWLOCK*>(m_mutex.nativeHandle()), INFINITE, 0);
         }
 
         if (!ret) throw cSystemExc("SleepConditionVariable error %lu", static_cast<unsigned long>(GetLastError()));
 #else
-        int ret = pthread_cond_wait(&m_cond, &m_mutex.m_pmutex);  // this call internally unlocks the mutex
+        int ret = pthread_cond_wait(static_cast<pthread_cond_t*>(m_cond),
+                                    static_cast<pthread_mutex_t*>(m_mutex.nativeHandle()));
 
         if (ret) throw cSystemExc("pthread_cond_wait error %s", strerror(ret));
 #endif

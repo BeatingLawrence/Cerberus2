@@ -1,10 +1,6 @@
 #ifndef CERBERUS_THREAD_THREADBASE_H
 #define CERBERUS_THREAD_THREADBASE_H
 
-#if !defined(WINDOWS_SYSTEM) && !defined(_WIN32) && !defined(WIN32)
-#include <pthread.h>
-#endif
-
 #include "../core/recordable.h"
 #include "./recipient.h"
 #include "mutex.h"
@@ -16,11 +12,8 @@ namespace crb
        private:
         mutable Mutex m_mutex;
 
-#if defined(WINDOWS_SYSTEM) || defined(_WIN32) || defined(WIN32)
+        // Platform-native condition variable, allocated in threadbase.cpp.
         void* m_cond;
-#else
-        pthread_cond_t m_cond;
-#endif
 
         bool m_pausedFlag, m_terminateFlag, m_dead, m_rescheduling;
 

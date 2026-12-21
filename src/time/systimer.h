@@ -2,12 +2,7 @@
 #define CERBERUS_TIME_SYSTIMER_H
 
 #include <atomic>
-#include <chrono>
-
-#if defined(LINUX_SYSTEM)
-#include <signal.h>
-#include <time.h>
-#endif
+#include <cstdint>
 
 #include "../types.h"
 #include "./timeframe.h"
@@ -19,22 +14,20 @@ namespace crb
         class SysTimer
         {
            private:
+            struct NativeCallback;
+
             timerCallback m_callback;
             void* m_ctx;
 
             static void defaultTimeoutCallback(void* ctx);
 
-#if defined(LINUX_SYSTEM)
-            static void mainCallback(sigval val);
-#endif
-
             bool ensureTimer();
 
             std::atomic_bool m_running;
 
-#if defined(LINUX_SYSTEM)
-            timer_t m_timerId;
-#endif
+            // Opaque native timer handle. Platform-specific code in systimer.cpp
+            // converts it to/from the native timer type.
+            std::uintptr_t m_timerId;
 
             bool m_timerCreated;
 
@@ -43,11 +36,7 @@ namespace crb
             TimeFrame m_time;
 
             uint64_t m_periodNs;
-#if !defined(LINUX_SYSTEM)
-            std::chrono::steady_clock::time_point m_nextDeadline;
-#else
-            timespec m_nextDeadline;
-#endif
+            uint64_t m_nextDeadlineNs;
             bool m_deadlineArmed;
             bool m_overrun;
 

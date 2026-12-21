@@ -29,7 +29,7 @@ function(cerberus_configure_platform target)
       MSVC_RUNTIME_LIBRARY "MultiThreaded$<$<CONFIG:Debug>:Debug>DLL"
     )
 
-    target_compile_definitions(${target} PUBLIC WINDOWS_SYSTEM NOMINMAX WIN32_LEAN_AND_MEAN)
+    target_compile_definitions(${target} PRIVATE WINDOWS_SYSTEM NOMINMAX WIN32_LEAN_AND_MEAN)
 
     set(CERBERUS_EFFECTIVE_OPENSSL_ROOT "${CERBERUS_OPENSSL_ROOT}")
     if(NOT CERBERUS_EFFECTIVE_OPENSSL_ROOT)
@@ -91,9 +91,9 @@ function(cerberus_configure_platform target)
     message(STATUS "On Linux/MACOSX system")
 
     if(APPLE)
-      target_compile_definitions(${target} PUBLIC APPLE_SYSTEM)
+      target_compile_definitions(${target} PRIVATE APPLE_SYSTEM)
     else()
-      target_compile_definitions(${target} PUBLIC LINUX_SYSTEM)
+      target_compile_definitions(${target} PRIVATE LINUX_SYSTEM)
     endif()
 
     if(NOT APPLE)

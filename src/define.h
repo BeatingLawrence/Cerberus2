@@ -1,23 +1,9 @@
 #ifndef CERBERUS_DEFINE_H
 #define CERBERUS_DEFINE_H
 
-#if defined(WINDOWS_SYSTEM) || defined(_WIN32) || defined(WIN32)
-
-#include <windows.h>
-
-#define TERMINAL_FOREGROUND_RED FOREGROUND_RED
-#define TERMINAL_FOREGROUND_GREEN FOREGROUND_GREEN
-#define TERMINAL_FOREGROUND_BLUE FOREGROUND_BLUE
-#define TERMINAL_FOREGROUND_INTENSITY FOREGROUND_INTENSITY
-
-#define TERMINAL_BACKGROUND_RED BACKGROUND_RED
-#define TERMINAL_BACKGROUND_GREEN BACKGROUND_GREEN
-#define TERMINAL_BACKGROUND_BLUE BACKGROUND_BLUE
-#define TERMINAL_BACKGROUND_INTENSITY BACKGROUND_INTENSITY
-
-#else
-
-// Terminal colors specifiers:
+// Terminal color and formatting specifiers.
+// Canonical SGR values: identical on every platform. Platform-specific
+// translations (if needed) belong in the framework implementation files.
 
 #define TERMINAL_FOREGROUND_BLACK 30
 #define TERMINAL_FOREGROUND_RED 31
@@ -27,6 +13,7 @@
 #define TERMINAL_FOREGROUND_MAGENTA 35
 #define TERMINAL_FOREGROUND_CYAN 36
 #define TERMINAL_FOREGROUND_WHITE 37
+#define TERMINAL_FOREGROUND_INTENSITY 1
 
 #define TERMINAL_BACKGROUND_BLACK 40
 #define TERMINAL_BACKGROUND_RED 41
@@ -36,6 +23,7 @@
 #define TERMINAL_BACKGROUND_MAGENTA 45
 #define TERMINAL_BACKGROUND_CYAN 46
 #define TERMINAL_BACKGROUND_WHITE 47
+#define TERMINAL_BACKGROUND_INTENSITY 5
 
 // Terminal formatting specifiers:
 
@@ -43,8 +31,6 @@
 #define TERMINAL_BOLD 1
 #define TERMINAL_UNDERLINE 4
 #define TERMINAL_INVERSE 7
-
-#endif
 
 #define hashFunc(str) CerberusUtils::hash_fnv1a(str)  // generic hash function
 // used by slots

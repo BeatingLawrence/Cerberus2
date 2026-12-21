@@ -2,8 +2,17 @@
 
 #ifndef WINDOWS_SYSTEM
 #include <cerrno>
+#include <pthread.h>
 #include <signal.h>
 #include <sys/wait.h>
+#else
+#ifndef WIN32_LEAN_AND_MEAN
+#define WIN32_LEAN_AND_MEAN
+#endif
+#ifndef NOMINMAX
+#define NOMINMAX
+#endif
+#include <windows.h>
 #endif
 #ifdef APPLE_SYSTEM
 #include <fcntl.h>
@@ -29,8 +38,10 @@ void receiveSignal(int) {}
 #endif
 
 #ifndef WINDOWS_SYSTEM
+namespace
+{
 //=============================================================================
-void crb::core::fillTerminationSignalSet(sigset_t& set)
+void fillTerminationSignalSet(sigset_t& set)
 {
     sigemptyset(&set);
     sigaddset(&set, SIGINT);
@@ -42,18 +53,7 @@ void crb::core::fillTerminationSignalSet(sigset_t& set)
     sigaddset(&set, SIGCHLD);
 }
 //=============================================================================
-void crb::core::maskTerminationSignalsForCurrentThread()
-{
-#ifndef APPLE_SYSTEM
-    sigset_t set;
-    fillTerminationSignalSet(set);
-    pthread_sigmask(SIG_BLOCK, &set, nullptr);
-#endif
-    // macOS uses normal no-op signal delivery plus EVFILT_SIGNAL notifications.
-    // Blocking every framework thread would strand pending signals on Darwin.
-}
-//=============================================================================
-const char* crb::core::signalName(int signo)
+const char* signalName(int signo)
 {
     switch (signo)
     {
@@ -75,40 +75,70 @@ const char* crb::core::signalName(int signo)
             return "UNKNOWN";
     }
 }
+}  // namespace
 #endif
 
 //=============================================================================
+void crb::core::maskTerminationSignalsForCurrentThread()
+{
+#ifndef WINDOWS_SYSTEM
+#ifndef APPLE_SYSTEM
+    sigset_t set;
+    fillTerminationSignalSet(set);
+    pthread_sigmask(SIG_BLOCK, &set, nullptr);
+#endif
+    // macOS uses normal no-op signal delivery plus EVFILT_SIGNAL notifications.
+    // Blocking every framework thread would strand pending signals on Darwin.
+#endif
+}
+
+//=============================================================================
+struct SignalHandler::Impl
+{
+#ifndef WINDOWS_SYSTEM
+    sigset_t signalSet{};
+#endif
+#ifdef APPLE_SYSTEM
+    int kqueue = -1;
+    sigset_t initialSignals{};
+    sigset_t installedActions{};
+    struct sigaction previousActions[NSIG]{};
+#endif
+};
+
+//=============================================================================
 SignalHandler::SignalHandler()
-    : crb::Thread(crb::TP_Trigger)
+    : crb::Thread(crb::TP_Trigger),
+      m_impl(std::make_unique<Impl>())
 {
     setThreadName("signalhandler");
 
 #ifndef WINDOWS_SYSTEM
-    fillTerminationSignalSet(m_signalSet);
+    fillTerminationSignalSet(m_impl->signalSet);
 #endif
 #ifdef APPLE_SYSTEM
-    sigemptyset(&m_initialSignals);
-    sigemptyset(&m_installedActions);
+    sigemptyset(&m_impl->initialSignals);
+    sigemptyset(&m_impl->installedActions);
     sigset_t callerMask;
-    int error = pthread_sigmask(SIG_BLOCK, &m_signalSet, &callerMask);
+    int error = pthread_sigmask(SIG_BLOCK, &m_impl->signalSet, &callerMask);
     const bool maskSaved = error == 0;
     if (!error)
     {
-        m_kqueue = kqueue();
-        if (m_kqueue < 0) error = errno;
+        m_impl->kqueue = kqueue();
+        if (m_impl->kqueue < 0) error = errno;
     }
-    if (!error && fcntl(m_kqueue, F_SETFD, FD_CLOEXEC) == -1) error = errno;
+    if (!error && fcntl(m_impl->kqueue, F_SETFD, FD_CLOEXEC) == -1) error = errno;
     if (!error)
     {
         struct kevent changes[NSIG];
         int count = 0;
         for (int signo = 1; signo < NSIG; ++signo)
         {
-            if (sigismember(&m_signalSet, signo) != 1) continue;
+            if (sigismember(&m_impl->signalSet, signo) != 1) continue;
             EV_SET(&changes[count], signo, EVFILT_SIGNAL, EV_ADD | EV_CLEAR, 0, 0, nullptr);
             ++count;
         }
-        if (kevent(m_kqueue, changes, count, nullptr, 0, nullptr) == -1) error = errno;
+        if (kevent(m_impl->kqueue, changes, count, nullptr, 0, nullptr) == -1) error = errno;
     }
     if (!error)
     {
@@ -118,13 +148,13 @@ SignalHandler::SignalHandler()
         action.sa_flags = SA_RESTART;
         for (int signo = 1; signo < NSIG; ++signo)
         {
-            if (sigismember(&m_signalSet, signo) != 1) continue;
-            if (sigaction(signo, &action, &m_previousActions[signo]) != 0)
+            if (sigismember(&m_impl->signalSet, signo) != 1) continue;
+            if (sigaction(signo, &action, &m_impl->previousActions[signo]) != 0)
             {
                 error = errno;
                 break;
             }
-            sigaddset(&m_installedActions, signo);
+            sigaddset(&m_impl->installedActions, signo);
         }
     }
     if (!error)
@@ -132,10 +162,10 @@ SignalHandler::SignalHandler()
         // Darwin pending signals belong to individual threads. Preserve those
         // pending on the initializing thread, including signals which predate
         // kqueue registration, then let its no-op handlers consume them.
-        if (sigpending(&m_initialSignals) != 0) error = errno;
+        if (sigpending(&m_impl->initialSignals) != 0) error = errno;
         struct kevent initialEvents[NSIG];
         const timespec pollTimeout{};
-        const int count = error ? -1 : kevent(m_kqueue, nullptr, 0, initialEvents, NSIG, &pollTimeout);
+        const int count = error ? -1 : kevent(m_impl->kqueue, nullptr, 0, initialEvents, NSIG, &pollTimeout);
         if (count < 0 && !error) error = errno;
         for (int i = 0; i < count; ++i)
         {
@@ -144,12 +174,12 @@ SignalHandler::SignalHandler()
                 error = static_cast<int>(initialEvents[i].data);
                 break;
             }
-            sigaddset(&m_initialSignals, static_cast<int>(initialEvents[i].ident));
+            sigaddset(&m_impl->initialSignals, static_cast<int>(initialEvents[i].ident));
         }
         if (!error)
         {
             sigset_t previousMask;
-            error = pthread_sigmask(SIG_UNBLOCK, &m_signalSet, &previousMask);
+            error = pthread_sigmask(SIG_UNBLOCK, &m_impl->signalSet, &previousMask);
             if (!error) error = pthread_sigmask(SIG_SETMASK, &previousMask, nullptr);
         }
     }
@@ -160,8 +190,8 @@ SignalHandler::SignalHandler()
         // unwinding construction, then release partially configured resources.
         join(true);
         restoreSignalActions();
-        if (m_kqueue >= 0) ::close(m_kqueue);
-        m_kqueue = -1;
+        if (m_impl->kqueue >= 0) ::close(m_impl->kqueue);
+        m_impl->kqueue = -1;
         if (maskSaved) pthread_sigmask(SIG_SETMASK, &callerMask, nullptr);
         throw cSystemExc("SignalHandler kqueue setup failed: %s", strerror(error));
     }
@@ -173,28 +203,32 @@ SignalHandler::~SignalHandler()
 #ifdef APPLE_SYSTEM
     join(true);
     restoreSignalActions();
-    if (m_kqueue >= 0) ::close(m_kqueue);
+    if (m_impl->kqueue >= 0) ::close(m_impl->kqueue);
+    m_impl->kqueue = -1;
 #endif
 }
-#ifdef APPLE_SYSTEM
 //=============================================================================
 void SignalHandler::warmUp()
 {
     Thread::warmUp();
+#ifdef APPLE_SYSTEM
     // Normal delivery consumes signals, while kevent supplies the bounded wait.
     // Unblock here even if the initializing application had these signals masked.
-    const int error = pthread_sigmask(SIG_UNBLOCK, &m_signalSet, nullptr);
+    const int error = pthread_sigmask(SIG_UNBLOCK, &m_impl->signalSet, nullptr);
     if (error) throw cSystemExc("SignalHandler signal unmask failed: %s", strerror(error));
+#endif
 }
 //=============================================================================
 void SignalHandler::restoreSignalActions()
 {
+#ifdef APPLE_SYSTEM
+    if (!m_impl) return;
     for (int signo = 1; signo < NSIG; ++signo)
-        if (sigismember(&m_installedActions, signo) == 1)
-            sigaction(signo, &m_previousActions[signo], nullptr);
-    sigemptyset(&m_installedActions);
-}
+        if (sigismember(&m_impl->installedActions, signo) == 1)
+            sigaction(signo, &m_impl->previousActions[signo], nullptr);
+    sigemptyset(&m_impl->installedActions);
 #endif
+}
 //=============================================================================
 int SignalHandler::tick()
 {
@@ -208,16 +242,17 @@ int SignalHandler::tick()
     int ret = 0;
     for (int pending = 1; pending < NSIG; ++pending)
     {
-        if (sigismember(&m_signalSet, pending) != 1 || sigismember(&m_initialSignals, pending) != 1)
+        if (sigismember(&m_impl->signalSet, pending) != 1 ||
+            sigismember(&m_impl->initialSignals, pending) != 1)
             continue;
-        sigdelset(&m_initialSignals, pending);
+        sigdelset(&m_impl->initialSignals, pending);
         ret = pending;
         break;
     }
     if (ret == 0)
     {
         struct kevent event;
-        ret = kevent(m_kqueue, nullptr, 0, &event, 1, &waitTimeout);
+        ret = kevent(m_impl->kqueue, nullptr, 0, &event, 1, &waitTimeout);
         if (ret > 0)
         {
             if (event.flags & EV_ERROR)
@@ -234,7 +269,7 @@ int SignalHandler::tick()
         return 0;
     }
 #else
-    const int ret = sigtimedwait(&m_signalSet, nullptr, &waitTimeout);
+    const int ret = sigtimedwait(&m_impl->signalSet, nullptr, &waitTimeout);
 #endif
     if (ret < 0)
     {
@@ -303,3 +338,4 @@ void SignalHandler::dispatchSignal(int signo)
     }
 #endif
 }
+//=============================================================================
